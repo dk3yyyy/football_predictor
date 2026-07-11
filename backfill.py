@@ -4,8 +4,9 @@ backfill.py — one-time historical data loader.
 Run this once after setup to populate the DB with past seasons:
     python backfill.py
 
-This gives the ML models enough historical data to train on.
-Recommended: run with at least 3 seasons (2022, 2023, 2024).
+This gives the ML models enough historical data to train on. By default, it
+uses the three-season window ending at the derived current season. Set
+FOOTBALL_SEASONS for a deterministic override.
 """
 
 import logging

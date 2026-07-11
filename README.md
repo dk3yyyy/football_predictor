@@ -1,7 +1,7 @@
 # ⚽ Advanced AI Football Predictor
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11–3.14](https://img.shields.io/badge/python-3.11--3.14-blue.svg)](https://www.python.org/downloads/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-blue)](http://mypy-lang.org/)
 
@@ -39,7 +39,7 @@ graph TD
 
 ## 🛠️ Tech Stack
 
-- **Python 3.9+**
+- **Python 3.11–3.14**
 - **Machine Learning:** `xgboost`, `scikit-learn`, `pandas`, `numpy`
 - **Backend/API:** `FastAPI`, `uvicorn`, `SQLAlchemy`, `SQLite`
 - **Frontend/Dashboard:** `Streamlit`
@@ -49,21 +49,16 @@ graph TD
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/yourusername/football_predictor.git
+   git clone https://github.com/dk3yyyy/football_predictor.git
    cd football_predictor
    ```
 
-2. **Set up environment:**
-   Using the provided `Makefile`:
+2. **Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then sync the locked development environment:**
    ```bash
    make install
    ```
-   Or manually:
-   ```bash
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -e .
-   ```
+
+   `pyproject.toml` is the only hand-edited dependency source. `uv.lock` is committed for reproducible Python 3.11–3.14 installs. After intentionally changing dependencies, run `make lock` and commit both files.
 
 3. **Configure Environment Variables:**
    ```bash
@@ -71,13 +66,22 @@ graph TD
    # Edit .env and add your FOOTBALL_DATA_API_KEY
    ```
 
+   The current season is derived automatically with a July 1 rollover. For reproducible backfills or tests, set `FOOTBALL_CURRENT_SEASON` and/or a comma-separated `FOOTBALL_SEASONS` list as shown in `.env.example`.
+
 ## 🏃‍♂️ Usage
 
 ### 🛠️ Development Tasks
 The project includes a `Makefile` for common tasks:
 - `make lint`: Run code quality checks.
+- `make format-check`: Verify formatting without changing files.
+- `make type`: Type-check the core Python packages.
 - `make test`: Run the test suite.
+- `make coverage`: Run tests with coverage reporting.
+- `make security`: Check installed dependencies and scan tracked files for secrets.
+- `make check`: Run the complete local CI gate.
 - `make format`: Automatically format the code.
+
+GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13, and 3.14. Tests are offline and do not require API credentials.
 
 ### 📈 Training the Models
 Before generating predictions, you need to train the machine learning models:

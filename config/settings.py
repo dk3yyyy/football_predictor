@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import os
+from datetime import date
 
 from dotenv import load_dotenv
 
@@ -9,8 +12,59 @@ load_dotenv()
 # Global Configurations
 # ====================
 
-CURRENT_SEASON = 2024
-SEASONS = [2022, 2023, 2024]
+MIN_SEASON = 1900
+MAX_SEASON = 2100
+
+
+def season_start_year(today: date | None = None, rollover_month: int = 7) -> int:
+    """Return the start year for the football season containing ``today``."""
+    if not 1 <= rollover_month <= 12:
+        raise ValueError("rollover_month must be between 1 and 12")
+    resolved_today = today or date.today()
+    return (
+        resolved_today.year if resolved_today.month >= rollover_month else resolved_today.year - 1
+    )
+
+
+def _validated_season(value: str, variable_name: str) -> int:
+    try:
+        season = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{variable_name} must contain integer season start years") from exc
+    if not MIN_SEASON <= season <= MAX_SEASON:
+        raise ValueError(f"{variable_name} season must be between {MIN_SEASON} and {MAX_SEASON}")
+    return season
+
+
+def parse_current_season(value: str | None, today: date | None = None) -> int:
+    """Resolve an optional current-season override or derive it from ``today``."""
+    if value is None:
+        return season_start_year(today)
+    if not value.strip():
+        raise ValueError("FOOTBALL_CURRENT_SEASON must not be empty")
+    return _validated_season(value.strip(), "FOOTBALL_CURRENT_SEASON")
+
+
+def parse_seasons(value: str | None, current_season: int) -> list[int]:
+    """Resolve a season list override or a three-season default window."""
+    if value is None:
+        return list(range(current_season - 2, current_season + 1))
+    if not value.strip():
+        raise ValueError("FOOTBALL_SEASONS must not be empty")
+    seasons = [
+        _validated_season(item.strip(), "FOOTBALL_SEASONS")
+        for item in value.split(",")
+        if item.strip()
+    ]
+    if not seasons or len(seasons) != len(value.split(",")):
+        raise ValueError("FOOTBALL_SEASONS must be a comma-separated list of season start years")
+    if len(set(seasons)) != len(seasons):
+        raise ValueError("FOOTBALL_SEASONS must not contain duplicates")
+    return seasons
+
+
+CURRENT_SEASON = parse_current_season(os.getenv("FOOTBALL_CURRENT_SEASON"))
+SEASONS = parse_seasons(os.getenv("FOOTBALL_SEASONS"), CURRENT_SEASON)
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///db/football_predictor.db")
 
 # Dictionary of Custom League Keys (used internally) mapped to external API codes.

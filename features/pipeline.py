@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 
 import pandas as pd
@@ -18,7 +20,7 @@ class FeaturePipeline:
     - Fatigue (days since last match)
     """
 
-    def __init__(self, db: "Database" | None = None):
+    def __init__(self, db: Database | None = None):
         if db is None:
             self.db = Database()
         else:
@@ -106,7 +108,10 @@ class FeaturePipeline:
         )
         # Goal difference (GF - GA)
         team_logs["rolling_gd"] = grouped.apply(
-            lambda x: (x["goals_scored"].rolling(window).sum() - x["goals_conceded"].rolling(window).sum()).shift(1), include_groups=False
+            lambda x: (
+                x["goals_scored"].rolling(window).sum() - x["goals_conceded"].rolling(window).sum()
+            ).shift(1),
+            include_groups=False,
         ).reset_index(level=0, drop=True)
 
         # Points per game
@@ -116,12 +121,19 @@ class FeaturePipeline:
 
         # Clean sheet percentage
         team_logs["rolling_cs"] = grouped.apply(
-            lambda x: (x["goals_conceded"].eq(0).rolling(window).mean() * 100).shift(1), include_groups=False
+            lambda x: (x["goals_conceded"].eq(0).rolling(window).mean() * 100).shift(1),
+            include_groups=False,
         ).reset_index(level=0, drop=True)
 
         # Both teams to score (BTTS) tendency
         team_logs["rolling_btts"] = grouped.apply(
-            lambda x: ((x["goals_scored"] > 0) & (x["goals_conceded"] > 0)).rolling(window).mean().shift(1), include_groups=False
+            lambda x: (
+                ((x["goals_scored"] > 0) & (x["goals_conceded"] > 0))
+                .rolling(window)
+                .mean()
+                .shift(1)
+            ),
+            include_groups=False,
         ).reset_index(level=0, drop=True)
 
         # Calculate Fatigue (rest days)
@@ -130,8 +142,17 @@ class FeaturePipeline:
         )  # default 10 days for start of season
 
         # ---------- Format back to attach to matches ----------
-        base_cols = ["match_id", "rolling_points", "rolling_gf", "rolling_ga",
-                     "rolling_gd", "rolling_ppg", "rolling_cs", "rolling_btts", "days_rest"]
+        base_cols = [
+            "match_id",
+            "rolling_points",
+            "rolling_gf",
+            "rolling_ga",
+            "rolling_gd",
+            "rolling_ppg",
+            "rolling_cs",
+            "rolling_btts",
+            "days_rest",
+        ]
 
         home_features = team_logs[team_logs["is_home"] == 1][base_cols]
         home_features.columns = ["match_id"] + ["home_" + c for c in base_cols[1:]]
@@ -215,8 +236,7 @@ class FeaturePipeline:
 
         # Create a unique key for each matchup
         df["matchup"] = df.apply(
-            lambda x: "-".join(sorted([str(x["home_team_name"]), str(x["away_team_name"])])),
-            axis=1
+            lambda x: "-".join(sorted([str(x["home_team_name"]), str(x["away_team_name"])])), axis=1
         )
 
         h2h_data = []
@@ -229,12 +249,14 @@ class FeaturePipeline:
                 prior = group[group["utc_date"] < match["utc_date"]].tail(window)
 
                 if prior.empty:
-                    h2h_data.append({
-                        "match_id": match["match_id"],
-                        "home_h2h_points": 7.5,  # neutral default
-                        "away_h2h_points": 7.5,
-                        "h2h_draws": 0.3,
-                    })
+                    h2h_data.append(
+                        {
+                            "match_id": match["match_id"],
+                            "home_h2h_points": 7.5,  # neutral default
+                            "away_h2h_points": 7.5,
+                            "h2h_draws": 0.3,
+                        }
+                    )
                     continue
 
                 # Calculate H2H points
@@ -270,12 +292,14 @@ class FeaturePipeline:
 
                 # Normalize to 0-15 scale (same as rolling points)
                 n = max(len(prior), 1)
-                h2h_data.append({
-                    "match_id": match["match_id"],
-                    "home_h2h_points": min(home_pts * (5 / n), 15.0),
-                    "away_h2h_points": min(away_pts * (5 / n), 15.0),
-                    "h2h_draws": draws / n,
-                })
+                h2h_data.append(
+                    {
+                        "match_id": match["match_id"],
+                        "home_h2h_points": min(home_pts * (5 / n), 15.0),
+                        "away_h2h_points": min(away_pts * (5 / n), 15.0),
+                        "h2h_draws": draws / n,
+                    }
+                )
 
         h2h_df = pd.DataFrame(h2h_data)
 
@@ -290,7 +314,9 @@ class FeaturePipeline:
 
         return df
 
-    def compute_elo_ratings(self, df: pd.DataFrame, k_factor: int = 20, initial_elo: float = 1500.0) -> pd.DataFrame:
+    def compute_elo_ratings(
+        self, df: pd.DataFrame, k_factor: int = 20, initial_elo: float = 1500.0
+    ) -> pd.DataFrame:
         """
         Computes rolling Elo ratings for each team.
         Uses standard Elo formula: E = 1 / (1 + 10^((Rb - Ra)/400))
@@ -300,18 +326,54 @@ class FeaturePipeline:
 
         # Create team game logs sorted by date
         home_logs = df[
-            ["match_id", "utc_date", "home_team_name", "away_team_name", "home_goals_ft", "away_goals_ft", "winner"]
+            [
+                "match_id",
+                "utc_date",
+                "home_team_name",
+                "away_team_name",
+                "home_goals_ft",
+                "away_goals_ft",
+                "winner",
+            ]
         ].copy()
-        home_logs.columns = ["match_id", "date", "team", "opponent", "goals_for", "goals_against", "winner"]
+        home_logs.columns = [
+            "match_id",
+            "date",
+            "team",
+            "opponent",
+            "goals_for",
+            "goals_against",
+            "winner",
+        ]
         home_logs["is_home"] = 1
 
         away_logs = df[
-            ["match_id", "utc_date", "away_team_name", "home_team_name", "away_goals_ft", "home_goals_ft", "winner"]
+            [
+                "match_id",
+                "utc_date",
+                "away_team_name",
+                "home_team_name",
+                "away_goals_ft",
+                "home_goals_ft",
+                "winner",
+            ]
         ].copy()
-        away_logs.columns = ["match_id", "date", "team", "opponent", "goals_for", "goals_against", "winner"]
+        away_logs.columns = [
+            "match_id",
+            "date",
+            "team",
+            "opponent",
+            "goals_for",
+            "goals_against",
+            "winner",
+        ]
         away_logs["is_home"] = 0
 
-        team_logs = pd.concat([home_logs, away_logs]).sort_values(by=["team", "date"]).reset_index(drop=True)
+        team_logs = (
+            pd.concat([home_logs, away_logs])
+            .sort_values(by=["team", "date"])
+            .reset_index(drop=True)
+        )
 
         # Initialize Elo tracking dict
         team_elo: dict[str, float] = {}
@@ -326,13 +388,15 @@ class FeaturePipeline:
             opponent_elo = team_elo.get(opponent, initial_elo)
 
             # Store Elo BEFORE the match (this is what we use for features)
-            ratings.append({
-                "match_id": row["match_id"],
-                "team": team,
-                "is_home": row["is_home"],
-                "elo_before": current_elo,
-                "opponent_elo_before": opponent_elo,
-            })
+            ratings.append(
+                {
+                    "match_id": row["match_id"],
+                    "team": team,
+                    "is_home": row["is_home"],
+                    "elo_before": current_elo,
+                    "opponent_elo_before": opponent_elo,
+                }
+            )
 
             # Calculate actual score
             if row["winner"] == "HOME_TEAM":
@@ -362,11 +426,15 @@ class FeaturePipeline:
         elo_df = pd.DataFrame(ratings)
 
         # Get home team elo for each match_id
-        home_ratings = elo_df[elo_df["is_home"] == 1][["match_id", "elo_before", "opponent_elo_before"]].copy()
+        home_ratings = elo_df[elo_df["is_home"] == 1][
+            ["match_id", "elo_before", "opponent_elo_before"]
+        ].copy()
         home_ratings.columns = ["match_id", "home_elo", "opponent_elo"]
 
         # Get away team elo for each match_id
-        away_ratings = elo_df[elo_df["is_home"] == 0][["match_id", "elo_before", "opponent_elo_before"]].copy()
+        away_ratings = elo_df[elo_df["is_home"] == 0][
+            ["match_id", "elo_before", "opponent_elo_before"]
+        ].copy()
         away_ratings.columns = ["match_id", "away_elo", "opponent_elo"]
 
         # Merge together - home_ratings has home team's elo, away_ratings has away team's elo
