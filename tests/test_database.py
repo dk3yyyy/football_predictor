@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import sqlite3
+import stat
 from pathlib import Path
 
 import pytest
-from sqlalchemy import inspect, text
+from sqlalchemy import Column, Integer, Table, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from db.database import Database
+from db.database import metadata as application_metadata
 from db.demo_data import bootstrap_demo_data
 from db.migrations import HEAD_REVISION, migrate_database
 
@@ -53,6 +56,31 @@ def test_migration_is_idempotent_on_empty_database(tmp_path: Path) -> None:
     with db.engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     assert revision == HEAD_REVISION
+
+
+def test_initial_revision_does_not_create_tables_from_current_application_metadata(
+    tmp_path: Path,
+) -> None:
+    probe = Table("future_probe", application_metadata, Column("id", Integer, primary_key=True))
+    url = _url(tmp_path / "frozen-revision.db")
+
+    try:
+        migrate_database(url)
+        assert "future_probe" not in inspect(Database(url).engine).get_table_names()
+    finally:
+        application_metadata.remove(probe)
+
+
+def test_legacy_database_backup_is_owner_only(tmp_path: Path) -> None:
+    database_path = tmp_path / "private.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("CREATE TABLE legacy_data (id INTEGER PRIMARY KEY)")
+    database_path.chmod(0o644)
+
+    migrate_database(_url(database_path))
+
+    backup_path = tmp_path / "private.db.pre-0001_harden.bak"
+    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
 
 def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path: Path) -> None:

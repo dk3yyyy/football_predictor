@@ -36,7 +36,13 @@ def _prepare_sqlite_migration(url: str) -> None:
         return
     backup_path = Path(f"{database_path}.pre-{HEAD_REVISION}.bak")
     if not backup_path.exists():
-        shutil.copy2(database_path, backup_path)
+        backup_path.touch(mode=0o600, exist_ok=False)
+        backup_path.chmod(0o600)
+        try:
+            shutil.copyfile(database_path, backup_path)
+        except Exception:
+            backup_path.unlink(missing_ok=True)
+            raise
 
 
 def migrate_database(url: str = DATABASE_URL) -> str:

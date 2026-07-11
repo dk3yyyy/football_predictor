@@ -1,4 +1,4 @@
-"""Create the current schema and safely upgrade legacy prediction logs."""
+"""Create the frozen baseline schema and safely upgrade legacy prediction logs."""
 
 from __future__ import annotations
 
@@ -6,12 +6,232 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect, text
 
-from db.database import metadata
-
 revision = "0001_harden"
 down_revision = None
 branch_labels = None
 depends_on = None
+
+
+# Revision schemas must remain immutable. Future application metadata changes belong in
+# later revisions and must not alter the result of replaying this baseline migration.
+baseline_metadata = sa.MetaData()
+
+sa.Table(
+    "matches",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("match_id", sa.Integer, nullable=False),
+    sa.Column("source", sa.String(50)),
+    sa.Column("competition_id", sa.Integer),
+    sa.Column("competition_name", sa.String(100)),
+    sa.Column("season", sa.Integer),
+    sa.Column("matchday", sa.Integer),
+    sa.Column("home_team_id", sa.Integer),
+    sa.Column("home_team_name", sa.String(100)),
+    sa.Column("away_team_id", sa.Integer),
+    sa.Column("away_team_name", sa.String(100)),
+    sa.Column("utc_date", sa.String(30)),
+    sa.Column("status", sa.String(20)),
+    sa.Column("stage", sa.String(50)),
+    sa.Column("home_goals_ft", sa.Integer),
+    sa.Column("away_goals_ft", sa.Integer),
+    sa.Column("home_goals_ht", sa.Integer),
+    sa.Column("away_goals_ht", sa.Integer),
+    sa.Column("winner", sa.String(20)),
+    sa.Column("referee", sa.String(100)),
+    sa.Column("scraped_at", sa.String(30)),
+    sa.UniqueConstraint("match_id", "source", name="uq_match_source"),
+)
+
+sa.Table(
+    "match_details",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("match_id", sa.Integer, nullable=False, unique=True),
+    sa.Column("lineups", sa.Text),
+    sa.Column("goals", sa.Text),
+    sa.Column("bookings", sa.Text),
+    sa.Column("subs", sa.Text),
+    sa.Column("scraped_at", sa.String(30)),
+)
+
+sa.Table(
+    "standings",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("season", sa.Integer),
+    sa.Column("position", sa.Integer),
+    sa.Column("team_id", sa.Integer),
+    sa.Column("team_name", sa.String(100)),
+    sa.Column("played", sa.Integer),
+    sa.Column("won", sa.Integer),
+    sa.Column("drawn", sa.Integer),
+    sa.Column("lost", sa.Integer),
+    sa.Column("goals_for", sa.Integer),
+    sa.Column("goals_against", sa.Integer),
+    sa.Column("goal_diff", sa.Integer),
+    sa.Column("points", sa.Integer),
+    sa.Column("form", sa.String(20)),
+    sa.Column("scraped_at", sa.String(30)),
+    sa.UniqueConstraint(
+        "league_key", "season", "team_id", "scraped_at", name="uq_standing_snapshot"
+    ),
+)
+
+sa.Table(
+    "teams",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("team_id", sa.Integer, nullable=False, unique=True),
+    sa.Column("name", sa.String(100)),
+    sa.Column("short_name", sa.String(50)),
+    sa.Column("tla", sa.String(5)),
+    sa.Column("crest_url", sa.String(300)),
+    sa.Column("venue", sa.String(100)),
+    sa.Column("founded", sa.Integer),
+    sa.Column("colors", sa.String(100)),
+    sa.Column("website", sa.String(200)),
+    sa.Column("scraped_at", sa.String(30)),
+)
+
+sa.Table(
+    "xg_stats",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("source", sa.String(50)),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("season", sa.Integer),
+    sa.Column("team_name", sa.String(100)),
+    sa.Column("xg", sa.Float),
+    sa.Column("npxg", sa.Float),
+    sa.Column("xg_per_shot", sa.Float),
+    sa.Column("shots", sa.Integer),
+    sa.Column("shots_on_tgt", sa.Integer),
+    sa.Column("goals", sa.Integer),
+    sa.Column("xga", sa.Float),
+    sa.Column("npxga", sa.Float),
+    sa.Column("goals_ag", sa.Integer),
+    sa.Column("shots_ag", sa.Integer),
+    sa.Column("xg_diff", sa.Float),
+    sa.Column("scraped_at", sa.String(30)),
+    sa.UniqueConstraint("league_key", "season", "team_name", "scraped_at", name="uq_xg_snapshot"),
+)
+
+sa.Table(
+    "possession_stats",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("source", sa.String(50)),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("season", sa.Integer),
+    sa.Column("team_name", sa.String(100)),
+    sa.Column("possession_pct", sa.Float),
+    sa.Column("progressive_passes", sa.Integer),
+    sa.Column("progressive_carries", sa.Integer),
+    sa.Column("touches_att_third", sa.Integer),
+    sa.Column("carries_into_box", sa.Integer),
+    sa.Column("scraped_at", sa.String(30)),
+)
+
+sa.Table(
+    "defensive_stats",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("source", sa.String(50)),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("season", sa.Integer),
+    sa.Column("team_name", sa.String(100)),
+    sa.Column("tackles", sa.Integer),
+    sa.Column("tackles_won", sa.Integer),
+    sa.Column("interceptions", sa.Integer),
+    sa.Column("blocks", sa.Integer),
+    sa.Column("clearances", sa.Integer),
+    sa.Column("errors", sa.Integer),
+    sa.Column("pressures", sa.Integer),
+    sa.Column("pressure_regains", sa.Integer),
+    sa.Column("scraped_at", sa.String(30)),
+)
+
+sa.Table(
+    "injury_reports",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("team_name", sa.String(100)),
+    sa.Column("player_name", sa.String(100)),
+    sa.Column("player_id", sa.Integer),
+    sa.Column("status", sa.String(30)),
+    sa.Column("reason", sa.Text),
+    sa.Column("expected_return", sa.String(100)),
+    sa.Column("source", sa.String(50)),
+    sa.Column("scraped_at", sa.String(30)),
+    sa.Index("ix_injury_team_date", "team_name", "scraped_at"),
+)
+
+sa.Table(
+    "odds",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("source", sa.String(50)),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("home_team", sa.String(100)),
+    sa.Column("away_team", sa.String(100)),
+    sa.Column("match_date", sa.String(30)),
+    sa.Column("odds_home", sa.Float),
+    sa.Column("odds_draw", sa.Float),
+    sa.Column("odds_away", sa.Float),
+    sa.Column("prob_home", sa.Float),
+    sa.Column("prob_draw", sa.Float),
+    sa.Column("prob_away", sa.Float),
+    sa.Column("market_overround", sa.Float),
+    sa.Column("scraped_at", sa.String(30)),
+    sa.Index("ix_odds_teams_date", "home_team", "away_team", "match_date"),
+    sa.UniqueConstraint(
+        "source",
+        "league_key",
+        "home_team",
+        "away_team",
+        "match_date",
+        "scraped_at",
+        name="uq_odds_snapshot",
+    ),
+)
+
+sa.Table(
+    "predictions_log",
+    baseline_metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("match_id", sa.Integer, nullable=False),
+    sa.Column("home_team", sa.String(100)),
+    sa.Column("away_team", sa.String(100)),
+    sa.Column("match_date", sa.String(30)),
+    sa.Column("league_key", sa.String(50)),
+    sa.Column("model_name", sa.String(50), nullable=False),
+    sa.Column("model_version", sa.String(20), nullable=False),
+    sa.Column("run_kind", sa.String(20), nullable=False),
+    sa.Column("run_id", sa.String(100), nullable=False),
+    sa.Column("pred_home_win", sa.Float),
+    sa.Column("pred_draw", sa.Float),
+    sa.Column("pred_away_win", sa.Float),
+    sa.Column("pred_home_goals", sa.Float),
+    sa.Column("pred_away_goals", sa.Float),
+    sa.Column("confidence", sa.Float),
+    sa.Column("features_json", sa.Text),
+    sa.Column("actual_winner", sa.String(20)),
+    sa.Column("correct", sa.Boolean),
+    sa.Column("created_at", sa.String(30)),
+    sa.CheckConstraint(
+        "run_kind IN ('live', 'backtest', 'demo', 'legacy')",
+        name="ck_prediction_run_kind",
+    ),
+    sa.UniqueConstraint(
+        "match_id",
+        "model_name",
+        "model_version",
+        "run_kind",
+        name="uq_prediction_identity",
+    ),
+)
 
 
 def _upgrade_legacy_predictions(bind) -> None:
@@ -101,7 +321,7 @@ def _upgrade_legacy_odds(bind) -> None:
 def upgrade() -> None:
     bind = op.get_bind()
     legacy_tables = set(inspect(bind).get_table_names())
-    metadata.create_all(bind)
+    baseline_metadata.create_all(bind)
     if "predictions_log" in legacy_tables:
         _upgrade_legacy_predictions(bind)
     if "odds" in legacy_tables:
