@@ -1,110 +1,74 @@
 import json
 import logging
-import os
-
-import joblib
 
 from db.database import Database
 from features.pipeline import FeaturePipeline
+from models.train import MODEL_BUNDLE_PATH, load_model_bundle
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR = os.path.dirname(os.path.abspath(__file__))
-
 
 def get_predictions() -> list[dict]:
-    """Generates predictions for upcoming matches, and saves to the Database log."""
-    from models.train import GOAL_FEATURES, MODEL_FEATURES
-
-    # Load models
-    out_path = os.path.join(MODELS_DIR, "outcome_ensemble.joblib")
-    h_path = os.path.join(MODELS_DIR, "goals_home_xgb.joblib")
-    a_path = os.path.join(MODELS_DIR, "goals_away_xgb.joblib")
-
-    if not os.path.exists(out_path):
-        logger.error("Ensemble model not found! Train first.")
+    """Generate live predictions with the exact schema and policy stored in the bundle."""
+    if not MODEL_BUNDLE_PATH.exists():
+        logger.error("Model bundle not found. Run `python -m models.train` first.")
         return []
-
-    logger.info("Loading trained Ensemble Model...")
-    outcome_model = joblib.load(out_path)
-
-    if not os.path.exists(h_path) or not os.path.exists(a_path):
-        logger.warning("Goals models not found!")
-        return []
-
-    home_goals_model = joblib.load(h_path)
-    away_goals_model = joblib.load(a_path)
-
-    # Load data for upcoming games
-    pipeline = FeaturePipeline()
-    predict_df = pipeline.build_fixtures_predict_set()
-
+    bundle = load_model_bundle(MODEL_BUNDLE_PATH)
+    predict_df = FeaturePipeline().build_fixtures_predict_set()
     if predict_df.empty:
         logger.info("No upcoming matches available.")
         return []
 
-    predict_df = predict_df.fillna(0.0)
-    X_base = predict_df[MODEL_FEATURES]
-
-    if X_base.empty:
-        logger.info("No features available.")
-        return []
-
-    # Stage 1: Get goal predictions
-    logger.info("Generating goal predictions...")
-    pred_home = home_goals_model.predict(X_base)
-    pred_away = away_goals_model.predict(X_base)
-
-    # Stage 2: Add goal features for stacked model
+    missing_features = sorted(set(bundle.feature_names) - set(predict_df.columns))
+    if missing_features:
+        raise ValueError(f"fixture feature frame is missing required fields: {missing_features}")
+    X_base = predict_df[bundle.feature_names]
+    bundle.validate_base_features(X_base)
+    pred_home = bundle.home_goal_model.predict(X_base)
+    pred_away = bundle.away_goal_model.predict(X_base)
     X_full = X_base.copy()
     X_full["predicted_home_goals"] = pred_home
     X_full["predicted_away_goals"] = pred_away
     X_full["predicted_goal_diff"] = pred_home - pred_away
+    if list(X_full.columns) != bundle.outcome_feature_names:
+        raise ValueError("stacked inference schema does not match the model bundle")
+    probabilities = bundle.outcome_model.predict_proba(X_full)
 
-    all_features = MODEL_FEATURES + GOAL_FEATURES
-
-    # XGBClassifier returns probabilities for [0: AWAY, 1: DRAW, 2: HOME]
-    probs = outcome_model.predict_proba(X_full[all_features])
-
+    metadata = bundle.metadata
     db = Database()
     predictions = []
-
-    for idx, row in predict_df.iterrows():
-        i = X_full.index.get_loc(idx)
-
-        features_json = row[MODEL_FEATURES].to_dict()
-        features_json["predicted_home_goals"] = float(pred_home[i])
-        features_json["predicted_away_goals"] = float(pred_away[i])
-        features_json["predicted_goal_diff"] = float(pred_home[i] - pred_away[i])
-
-        pred_record = {
+    for position, (_, row) in enumerate(predict_df.iterrows()):
+        feature_snapshot = X_full.iloc[position].to_dict()
+        feature_snapshot["artifact_training_cutoff"] = metadata["training_cutoff"]
+        feature_snapshot["artifact_schema_version"] = metadata["schema_version"]
+        record = {
             "match_id": row["match_id"],
             "home_team": row["home_team_name"],
             "away_team": row["away_team_name"],
             "match_date": row["utc_date"].isoformat(),
             "league_key": row.get("league_key", "unknown"),
-            "model_name": "xgboost-v2-stacked",
-            "model_version": "2.0",
-            "pred_away_win": float(probs[i][0]),
-            "pred_draw": float(probs[i][1]),
-            "pred_home_win": float(probs[i][2]),
-            "pred_home_goals": float(pred_home[i]),
-            "pred_away_goals": float(pred_away[i]),
-            "confidence": float(max(probs[i])),
-            "features_json": json.dumps(features_json),
+            "model_name": metadata["model_name"],
+            "model_version": metadata["model_version"],
+            "pred_away_win": float(probabilities[position][0]),
+            "pred_draw": float(probabilities[position][1]),
+            "pred_home_win": float(probabilities[position][2]),
+            "pred_home_goals": float(pred_home[position]),
+            "pred_away_goals": float(pred_away[position]),
+            "confidence": float(max(probabilities[position])),
+            "features_json": json.dumps(feature_snapshot),
             "actual_winner": None,
             "correct": None,
         }
-
-        db.log_prediction(pred_record)
-        predictions.append(pred_record)
-
+        db.log_prediction(record)
+        predictions.append(record)
         logger.info(
-            f"PREDICT: {pred_record['home_team']} vs {pred_record['away_team']} | "
-            f"Home: {pred_record['pred_home_win']:.1%} | Draw: {pred_record['pred_draw']:.1%} | "
-            f"Away: {pred_record['pred_away_win']:.1%}"
+            "PREDICT: %s vs %s | Home: %.1f%% | Draw: %.1f%% | Away: %.1f%%",
+            record["home_team"],
+            record["away_team"],
+            record["pred_home_win"] * 100,
+            record["pred_draw"] * 100,
+            record["pred_away_win"] * 100,
         )
-
     return predictions
 
 

@@ -76,7 +76,7 @@ def trigger_predictions():
 
 
 @app.get("/metrics")
-def get_metrics(model_name: str = "xgboost-v2-stacked", db: Database = Depends(get_db)):
+def get_metrics(model_name: str = "temporal-stacked-xgboost", db: Database = Depends(get_db)):
     """
     Returns rolling accuracy stats for the given model.
     """

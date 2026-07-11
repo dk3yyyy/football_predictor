@@ -46,6 +46,7 @@ def get_db():
 
 
 logger = logging.getLogger(__name__)
+CURRENT_MODEL_NAME = "temporal-stacked-xgboost"
 
 db = get_db()
 
@@ -75,10 +76,10 @@ def load_metrics(live_only=True):
         WHERE actual_winner IS NOT NULL
     """
     if live_only:
-        query += " AND model_name NOT LIKE '%backtest%'"
+        query += " AND model_name = :model_name"
 
     with db.engine.connect() as conn:
-        return conn.execute(text(query)).fetchone()
+        return conn.execute(text(query), {"model_name": CURRENT_MODEL_NAME}).fetchone()
 
 
 @st.cache_data(ttl=300)
@@ -89,13 +90,16 @@ def load_upcoming(date_filter):
                pred_home_goals, pred_away_goals
         FROM predictions_log
         WHERE actual_winner IS NULL
+        AND model_name = :model_name
         AND date(match_date) >= date(:dt)
         GROUP BY match_id
         ORDER BY match_date ASC
         LIMIT 50
     """
     with db.engine.connect() as conn:
-        df = pd.read_sql(text(query), conn, params={"dt": date_filter})
+        df = pd.read_sql(
+            text(query), conn, params={"dt": date_filter, "model_name": CURRENT_MODEL_NAME}
+        )
 
         # Calculate predicted winner from probabilities
         def get_winner(row):
@@ -118,11 +122,12 @@ def load_historical():
                pred_home_win, pred_draw, pred_away_win
         FROM predictions_log
         WHERE actual_winner IS NOT NULL
+        AND model_name = :model_name
         ORDER BY match_date DESC
         LIMIT 100
     """
     with db.engine.connect() as conn:
-        df = pd.read_sql(text(query), conn)
+        df = pd.read_sql(text(query), conn, params={"model_name": CURRENT_MODEL_NAME})
 
         # Calculate predicted winner from probabilities
         def get_winner(row):
@@ -140,24 +145,8 @@ def load_historical():
 
 @st.cache_data(ttl=300)
 def load_feature_importance():
-    try:
-        import joblib
-
-        from models.train import GOAL_FEATURES, MODEL_FEATURES
-
-        model = joblib.load("models/outcome_ensemble.joblib")
-        # CalibratedClassifierCV wraps the base model
-        base_model = getattr(model, "estimator", model)
-        if hasattr(base_model, "feature_importances_"):
-            all_features = MODEL_FEATURES + GOAL_FEATURES
-            importance = base_model.feature_importances_
-            if len(importance) != len(all_features):
-                all_features = [f"feat_{i}" for i in range(len(importance))]
-            return pd.DataFrame(
-                {"feature": all_features[: len(importance)], "importance": importance}
-            ).sort_values("importance", ascending=False)
-    except Exception:
-        pass
+    # The calibrated estimator is intentionally frozen inside a versioned bundle.
+    # Feature importance is omitted rather than reaching through private wrapper internals.
     return None
 
 
@@ -173,7 +162,7 @@ if page == "📊 Dashboard":
     with col1:
         if metrics and metrics.total > 0:
             accuracy = metrics.correct_preds / metrics.total * 100
-            st.metric("Model Accuracy", f"{accuracy:.1f}%", delta=f"{accuracy - 50:.1f}% vs random")
+            st.metric("Live Accuracy", f"{accuracy:.1f}%")
         else:
             st.metric("Model Accuracy", "No data")
 
@@ -347,69 +336,25 @@ elif page == "🔮 Predictions":
 elif page == "📈 Model Performance":
     st.title("📈 Model Performance Metrics")
 
-    # Load model artifacts
+    bundle = None
     try:
-        import joblib
+        from models.train import load_model_bundle
 
-        outcome_model = joblib.load("models/outcome_ensemble.joblib")
-        goals_model_home = joblib.load("models/goals_home_xgb.joblib")
-        goals_model_away = joblib.load("models/goals_away_xgb.joblib")
-
-        st.success("✅ Models loaded successfully")
+        bundle = load_model_bundle()
+        st.success("✅ Versioned model bundle loaded")
     except Exception as e:
-        st.error(f"Could not load models: {e}")
+        st.error(f"Could not load the model bundle: {e}")
         st.stop()
 
-    # Model parameters
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Outcome Model (XGBoost)")
-        if hasattr(outcome_model, "get_params"):
-            params = outcome_model.get_params()
-            st.json(
-                {
-                    "n_estimators": params.get("n_estimators"),
-                    "max_depth": params.get("max_depth"),
-                    "learning_rate": params.get("learning_rate"),
-                    "objective": params.get("objective"),
-                }
-            )
-
-    with col2:
-        st.subheader("Goals Models (XGBoost)")
-        st.caption("Home Goals Model")
-        if hasattr(goals_model_home, "get_params"):
-            params = goals_model_home.get_params()
-            st.json(
-                {
-                    "n_estimators": params.get("n_estimators"),
-                    "max_depth": params.get("max_depth"),
-                    "learning_rate": params.get("learning_rate"),
-                    "objective": params.get("objective"),
-                }
-            )
-
-    st.markdown("---")
-
-    # Feature importance visualization
-    st.subheader("Feature Importance")
-    fi_df = load_feature_importance()
-
-    if fi_df is not None:
-        tab1, tab2 = st.tabs(["Bar Chart", "Table"])
-
-        with tab1:
-            st.bar_chart(fi_df.set_index("feature")["importance"], color="#2ecc71")
-            st.caption("Higher values indicate more influential features")
-
-        with tab2:
-            st.dataframe(
-                fi_df.style.background_gradient(subset=["importance"], cmap="Greens"),
-                use_container_width=True,
-            )
-    else:
-        st.warning("Feature importance data not available")
+    assert bundle is not None
+    st.subheader("Frozen chronological holdout")
+    st.json(bundle.metadata["metrics"])
+    st.caption(
+        f"Training cutoff: {bundle.metadata['training_cutoff']} · "
+        f"Model version: {bundle.metadata['model_version']}"
+    )
+    for limitation in bundle.metadata.get("limitations", []):
+        st.warning(limitation)
 
     st.markdown("---")
 
@@ -459,10 +404,11 @@ elif page == "✅ Results":
                model_name
         FROM predictions_log
         WHERE actual_winner IS NOT NULL
+        AND model_name = :model_name
     """
 
     with db.engine.connect() as conn:
-        df = pd.read_sql(text(query), conn)
+        df = pd.read_sql(text(query), conn, params={"model_name": CURRENT_MODEL_NAME})
 
     if df.empty:
         st.info("No completed predictions yet.")
@@ -488,7 +434,7 @@ elif page == "✅ Results":
             total = len(df)
             if total > 0:
                 acc = df["correct"].mean() * 100
-                st.metric("Accuracy", f"{acc:.1f}%", delta=f"{acc - 50:.1f}% vs baseline")
+                st.metric("Accuracy", f"{acc:.1f}%")
             else:
                 st.metric("Accuracy", "N/A")
 
@@ -579,28 +525,21 @@ elif page == "ℹ️ About":
         This system uses machine learning to predict football match outcomes:
 
         1. **Data Collection**: Fetches match data from Football-data.org API
-        2. **Feature Engineering**: Calculates 21 features including:
+        2. **Feature Engineering**: Calculates only pre-kickoff features including:
            - Team form (overall and home/away split)
-           - Rolling goals difference and points per game
            - Head-to-head records
-           - Clean sheet and BTTS rates
            - Days of rest
+           - Simultaneously updated Elo ratings
 
-        3. **Model Training**: Uses XGBoost for both outcome and goals prediction
+        3. **Model Training**: Uses expanding-window goal-model predictions, a separate
+           calibration window, and an untouched chronological holdout
         4. **Prediction**: Generates probabilities for Home Win, Draw, and Away Win
-
-        ### Current Model Stats
-
-        - **Features**: 27 engineered features (rolling stats + H2H + Elo + stacked goals)
-        - **Algorithm**: XGBoost with isotonic calibration
-        - **Training Data**: 3193 matches
-        - **Accuracy**: ~56% (time-series validated)
 
         ### Limitations
 
-        - No xG, possession, or detailed stats (empty DB tables)
-        - No betting odds integration yet
-        - Accuracy limited by available features (~59% achievable with current data)
+        - xG, odds, injuries, and lineups are excluded until historical as-of snapshots exist
+        - Holdout results are retrospective and do not establish betting profitability
+        - Live accuracy is shown without an invented fixed "random" baseline
 
         ### Technical Stack
 
