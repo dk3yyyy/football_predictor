@@ -60,13 +60,21 @@ graph TD
 
    `pyproject.toml` is the only hand-edited dependency source. `uv.lock` is committed for reproducible Python 3.11–3.14 installs. After intentionally changing dependencies, run `make lock` and commit both files.
 
-3. **Configure Environment Variables:**
+3. **Create the schema, or load the deterministic offline demo:**
+   ```bash
+   make init-db
+   # or: make demo-data
+   ```
+
+   Schema changes are explicit Alembic migrations; importing the API, database, or scheduler never creates tables. A legacy SQLite database is copied to `*.pre-0001_harden.bak` before its first upgrade. Restore that backup to roll back because destructive downgrades are intentionally disabled.
+
+4. **Configure Environment Variables only for optional real-data work:**
    ```bash
    cp .env.example .env
    # Edit .env and add your FOOTBALL_DATA_API_KEY
    ```
 
-   The current season is derived automatically with a July 1 rollover. For reproducible backfills or tests, set `FOOTBALL_CURRENT_SEASON` and/or a comma-separated `FOOTBALL_SEASONS` list as shown in `.env.example`.
+   The current season is derived automatically with a July 1 rollover. For reproducible backfills or tests, set `FOOTBALL_CURRENT_SEASON` and/or a comma-separated `FOOTBALL_SEASONS` list as shown in `.env.example`. Demo data requires no credentials or network and is always stored as `run_kind=demo`; it is not real model performance.
 
 ## 🏃‍♂️ Usage
 
@@ -80,6 +88,8 @@ The project includes a `Makefile` for common tasks:
 - `make security`: Check installed dependencies and scan tracked files for secrets.
 - `make check`: Run the complete local CI gate.
 - `make format`: Automatically format the code.
+- `make init-db`: Apply migration-safe schema upgrades.
+- `make demo-data`: Load the idempotent synthetic offline preview fixture.
 
 GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13, and 3.14. Tests are offline and do not require API credentials.
 
@@ -95,6 +105,15 @@ To start the FastAPI backend:
 make run-api
 ```
 The API will be available at `http://127.0.0.1:8000`. Explore the interactive docs at `/docs`.
+
+Cross-origin access defaults to off. Set `CORS_ORIGINS` to a comma-separated explicit allowlist such as `http://localhost:8501`; wildcard origins are rejected and credentialed CORS is not used. `POST /predictions/generate` is hidden by default. A preview operator must set both `ENABLE_MUTATION_ENDPOINTS=true` and a long `MUTATION_API_KEY`, then send `Authorization: Bearer YOUR_PREVIEW_KEY`. Generation is synchronous, single-instance, and returns `409` on overlap.
+
+### ⏱️ Running the Scheduler
+```bash
+uv run --locked python -m scheduler
+```
+
+Jobs use the derived or overridden current season, coalesce delayed executions, reject overlapping instances, and surface partial failures in scheduler events and logs. Set `SCHEDULER_RUN_ON_STARTUP=true` only when an immediate live fixture fetch is intended. The in-memory scheduler is suitable for one preview process, not high availability.
 
 ### 📊 Running the Streamlit Dashboard
 To launch the interactive dashboard:

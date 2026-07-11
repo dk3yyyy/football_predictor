@@ -23,6 +23,7 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     Float,
     Index,
@@ -213,19 +214,30 @@ odds_table = Table(
     Column("market_overround", Float),
     Column("scraped_at", String(30)),
     Index("ix_odds_teams_date", "home_team", "away_team", "match_date"),
+    UniqueConstraint(
+        "source",
+        "league_key",
+        "home_team",
+        "away_team",
+        "match_date",
+        "scraped_at",
+        name="uq_odds_snapshot",
+    ),
 )
 
 predictions_log = Table(
     "predictions_log",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("match_id", Integer),
+    Column("match_id", Integer, nullable=False),
     Column("home_team", String(100)),
     Column("away_team", String(100)),
     Column("match_date", String(30)),
     Column("league_key", String(50)),
-    Column("model_name", String(50)),
-    Column("model_version", String(20)),
+    Column("model_name", String(50), nullable=False),
+    Column("model_version", String(20), nullable=False),
+    Column("run_kind", String(20), nullable=False),
+    Column("run_id", String(100), nullable=False),
     Column("pred_home_win", Float),
     Column("pred_draw", Float),
     Column("pred_away_win", Float),
@@ -236,6 +248,17 @@ predictions_log = Table(
     Column("actual_winner", String(20)),  # filled in after match
     Column("correct", Boolean),  # filled in after match
     Column("created_at", String(30)),
+    CheckConstraint(
+        "run_kind IN ('live', 'backtest', 'demo', 'legacy')",
+        name="ck_prediction_run_kind",
+    ),
+    UniqueConstraint(
+        "match_id",
+        "model_name",
+        "model_version",
+        "run_kind",
+        name="uq_prediction_identity",
+    ),
 )
 
 
@@ -247,12 +270,6 @@ class Database:
 
     def __init__(self, url: str = DATABASE_URL):
         self.engine = create_engine(url, echo=False, future=True)
-        self._init_db()
-
-    def _init_db(self):
-        """Create all tables if they don't exist."""
-        metadata.create_all(self.engine)
-        logger.info("Database initialised at %s", self.engine.url)
 
     # ── Generic upsert ────────────────────────────────────────────────────────
 
@@ -261,7 +278,11 @@ class Database:
         return self._upsert(matches, records, conflict_cols=["match_id", "source"])
 
     def upsert_standings(self, records: list[dict]) -> int:
-        return self._bulk_insert(standings, records)
+        return self._upsert(
+            standings,
+            records,
+            conflict_cols=["league_key", "season", "team_id", "scraped_at"],
+        )
 
     def upsert_teams(self, records: list[dict]) -> int:
         return self._upsert(teams, records, conflict_cols=["team_id"])
@@ -275,7 +296,11 @@ class Database:
         return self._upsert(match_details, [row], conflict_cols=["match_id"])
 
     def insert_xg_stats(self, records: list[dict]) -> int:
-        return self._bulk_insert(xg_stats, records)
+        return self._upsert(
+            xg_stats,
+            records,
+            conflict_cols=["league_key", "season", "team_name", "scraped_at"],
+        )
 
     def insert_possession_stats(self, records: list[dict]) -> int:
         return self._bulk_insert(possession_stats, records)
@@ -287,13 +312,58 @@ class Database:
         return self._bulk_insert(injury_reports, records)
 
     def insert_odds(self, records: list[dict]) -> int:
-        return self._bulk_insert(odds_table, records)
+        return self._upsert(
+            odds_table,
+            records,
+            conflict_cols=[
+                "source",
+                "league_key",
+                "home_team",
+                "away_team",
+                "match_date",
+                "scraped_at",
+            ],
+        )
 
     def log_prediction(self, record: dict) -> int:
+        record = {**record}
+        required = ("match_id", "model_name", "model_version", "run_kind", "run_id")
+        missing = [field for field in required if record.get(field) in (None, "")]
+        if missing:
+            raise ValueError(f"prediction identity is missing required fields: {missing}")
+        if record["run_kind"] not in {"live", "backtest", "demo", "legacy"}:
+            raise ValueError("run_kind must be live, backtest, demo, or legacy")
         if isinstance(record.get("features_json"), dict):
-            record = {**record, "features_json": json.dumps(record["features_json"])}
+            record["features_json"] = json.dumps(record["features_json"])
         record.setdefault("created_at", datetime.now(timezone.utc).isoformat())
-        return self._bulk_insert(predictions_log, [record])
+        clean = self._filter_cols(predictions_log, record)
+        identity = {
+            field: clean[field] for field in ("match_id", "model_name", "model_version", "run_kind")
+        }
+        with self.engine.begin() as conn:
+            stmt = sqlite_insert(predictions_log).values(clean)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=list(identity),
+                set_={
+                    column: stmt.excluded[column]
+                    for column in clean
+                    if column not in identity and column != "id"
+                },
+            )
+            conn.execute(stmt)
+            prediction_id = conn.execute(
+                text(
+                    """
+                    SELECT id FROM predictions_log
+                    WHERE match_id = :match_id
+                      AND model_name = :model_name
+                      AND model_version = :model_version
+                      AND run_kind = :run_kind
+                    """
+                ),
+                identity,
+            ).scalar_one()
+        return int(prediction_id)
 
     def update_prediction_result(self, prediction_id: int, actual_winner: str):
         """Fill in actual result after a match finishes."""
@@ -398,7 +468,7 @@ class Database:
             ).fetchall()
         return [dict(r._mapping) for r in rows]
 
-    def get_prediction_accuracy(self, model_name: str) -> dict:
+    def get_prediction_accuracy(self, model_name: str, run_kind: str = "live") -> dict:
         """Rolling accuracy stats for a model."""
         with self.engine.connect() as conn:
             row = conn.execute(
@@ -408,9 +478,9 @@ class Database:
                     SUM(CASE WHEN correct THEN 1 ELSE 0 END) AS correct,
                     ROUND(AVG(CASE WHEN correct THEN 1.0 ELSE 0.0 END) * 100, 2) AS accuracy_pct
                 FROM predictions_log
-                WHERE model_name = :m AND actual_winner IS NOT NULL
+                WHERE model_name = :m AND run_kind = :run_kind AND actual_winner IS NOT NULL
             """),
-                {"m": model_name},
+                {"m": model_name, "run_kind": run_kind},
             ).fetchone()
         return dict(row._mapping) if row else {}
 

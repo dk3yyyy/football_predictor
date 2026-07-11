@@ -20,6 +20,7 @@ from typing import Optional
 
 import requests
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 from config.settings import (
     SOCCERWAY_BASE_URL,
@@ -137,7 +138,7 @@ class InjuryScraper(BaseScraper):
 
     def _parse_injury_section(
         self,
-        section: BeautifulSoup,
+        section: Tag,
         team_name: str,
         source: str,
     ) -> list[dict]:
@@ -154,7 +155,8 @@ class InjuryScraper(BaseScraper):
             player_link = player_cell.find("a")
             player_id = None
             if player_link:
-                href = player_link.get("href", "")
+                href_value = player_link.get("href", "")
+                href = href_value if isinstance(href_value, str) else ""
                 m = re.search(r"/(\d+)/?$", href)
                 if m:
                     player_id = int(m.group(1))

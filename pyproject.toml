@@ -8,6 +8,7 @@ version = "2.0.0"
 description = "Football match outcome prediction pipeline"
 requires-python = ">=3.11,<3.15"
 dependencies = [
+    "alembic>=1.14.0",
     "requests>=2.28.0",
     "urllib3>=1.26.0",
     "pandas>=2.0.0",
@@ -54,3 +55,6 @@ select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]

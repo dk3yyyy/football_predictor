@@ -8,6 +8,7 @@ These tests mock HTTP responses so they run offline without API keys.
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from scrapers.base import RateLimiter, ScraperError
 from scrapers.fbref import FBrefScraper
@@ -128,6 +129,21 @@ class TestFootballDataScraper:
         result = scraper._normalise_match(raw)
         assert result["home_goals_ft"] is None
         assert result["away_goals_ft"] is None
+
+
+def test_base_get_delegates_retries_to_http_adapter_once():
+    scraper = FBrefScraper()
+    response = MagicMock()
+    response.raise_for_status.side_effect = requests.HTTPError(response=response)
+
+    with (
+        patch.object(scraper.session, "get", return_value=response) as session_get,
+        patch("scrapers.base.time.sleep"),
+        pytest.raises(requests.HTTPError),
+    ):
+        scraper.get("https://example.invalid", skip_delay=True)
+
+    assert session_get.call_count == 1
 
 
 # ── FBrefScraper tests ────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check lint format format-check type test coverage pip-check security check run-api run-dashboard clean
+.PHONY: install lock lock-check init-db demo-data lint format format-check type test coverage pip-check security check run-api run-dashboard clean
 
 UV ?= uv
 UV_RUN = $(UV) run --locked --extra dev
@@ -13,6 +13,12 @@ lock:
 lock-check:
 	$(UV) lock --check
 
+init-db:
+	$(UV_RUN) python -m db.migrations
+
+demo-data:
+	$(UV_RUN) python -m db.demo_data
+
 lint:
 	$(UV_RUN) ruff check .
 
@@ -23,7 +29,7 @@ format-check:
 	$(UV_RUN) ruff format --check .
 
 type:
-	$(UV_RUN) mypy config db features models
+	$(UV_RUN) mypy config db features models api scheduler.py
 
 test:
 	$(UV_RUN) pytest -q

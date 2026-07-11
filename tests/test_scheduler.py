@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import pytest
+
+from scheduler import (
+    JobExecutionError,
+    JobResult,
+    build_scheduler,
+    job_fixtures,
+    job_squad_stats,
+    run_job,
+)
+
+
+class RecordingDatabase:
+    def __init__(self) -> None:
+        self.matches: list[dict] = []
+        self.xg: list[dict] = []
+        self.possession: list[dict] = []
+        self.defense: list[dict] = []
+
+    def upsert_matches(self, records: list[dict]) -> int:
+        self.matches.extend(records)
+        return len(records)
+
+    def insert_xg_stats(self, records: list[dict]) -> int:
+        self.xg.extend(records)
+        return len(records)
+
+    def insert_possession_stats(self, records: list[dict]) -> int:
+        self.possession.extend(records)
+        return len(records)
+
+    def insert_defensive_stats(self, records: list[dict]) -> int:
+        self.defense.extend(records)
+        return len(records)
+
+
+class FixtureScraper:
+    def scrape_fixtures(self, league_key: str, days_ahead: int) -> list[dict]:
+        assert days_ahead == 14
+        return [{"match_id": 1}] if league_key == "premier_league" else []
+
+
+class PartialFixtureScraper(FixtureScraper):
+    def scrape_fixtures(self, league_key: str, days_ahead: int) -> list[dict]:
+        if league_key == "serie_a":
+            raise RuntimeError("upstream timeout")
+        return super().scrape_fixtures(league_key, days_ahead)
+
+
+class PartialStatsScraper:
+    def scrape_all_stats(self, league_key: str, season: int) -> dict[str, list[dict]]:
+        assert season == 2026
+        if league_key == "serie_a":
+            raise RuntimeError("upstream timeout")
+        return {
+            "xg": [{"team_name": league_key}],
+            "possession": [],
+            "defense": [],
+        }
+
+
+def test_fixture_job_returns_observable_counts() -> None:
+    result = job_fixtures(
+        RecordingDatabase(),
+        FixtureScraper(),
+        leagues={"premier_league": "PL", "serie_a": "SA"},
+    )
+
+    assert result == JobResult(
+        job_name="fixtures",
+        attempted=2,
+        succeeded=2,
+        failed=0,
+        rows_written=1,
+        failures=(),
+    )
+
+
+def test_fixture_job_raises_observable_partial_failure() -> None:
+    with pytest.raises(JobExecutionError) as caught:
+        job_fixtures(
+            RecordingDatabase(),
+            PartialFixtureScraper(),
+            leagues={"premier_league": "PL", "serie_a": "SA"},
+        )
+
+    assert caught.value.result.succeeded == 1
+    assert caught.value.result.failed == 1
+    assert caught.value.result.failures == ("serie_a",)
+
+
+def test_squad_stats_partial_failure_is_raised_with_result() -> None:
+    with pytest.raises(JobExecutionError) as caught:
+        job_squad_stats(
+            RecordingDatabase(),
+            PartialStatsScraper(),
+            leagues={"premier_league": "PL", "serie_a": "SA"},
+            season=2026,
+        )
+
+    assert caught.value.result.attempted == 2
+    assert caught.value.result.succeeded == 1
+    assert caught.value.result.failed == 1
+    assert caught.value.result.failures == ("serie_a",)
+
+
+def test_scheduler_jobs_are_non_overlapping_coalesced_and_replaceable() -> None:
+    scheduler = build_scheduler(
+        jobs={"fixtures": lambda: JobResult("fixtures", 0, 0, 0, 0)},
+        schedule={"fixtures": "0 2 * * *"},
+        misfire_grace_time=300,
+    )
+
+    job = scheduler.get_job("fixtures")
+    assert job is not None
+    assert job.max_instances == 1
+    assert job.coalesce is True
+    assert job.misfire_grace_time == 300
+
+
+def test_run_job_rejects_unknown_names_and_returns_result() -> None:
+    result = JobResult("fixtures", 0, 0, 0, 0)
+
+    assert run_job("fixtures", jobs={"fixtures": lambda: result}) is result
+    with pytest.raises(ValueError, match="Unknown job"):
+        run_job("missing", jobs={"fixtures": lambda: result})

@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from db.database import Database
+from db.demo_data import bootstrap_demo_data
+from db.migrations import HEAD_REVISION, migrate_database
+
+
+def _url(path: Path) -> str:
+    return f"sqlite:///{path}"
+
+
+def _prediction(**overrides: object) -> dict:
+    record = {
+        "match_id": 101,
+        "home_team": "Northbridge FC",
+        "away_team": "Riverside Athletic",
+        "match_date": "2026-08-15T15:00:00+00:00",
+        "league_key": "demo_league",
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "3.0.0",
+        "run_kind": "live",
+        "run_id": "live-2026-08-15",
+        "pred_home_win": 0.5,
+        "pred_draw": 0.3,
+        "pred_away_win": 0.2,
+        "confidence": 0.5,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_database_construction_does_not_mutate_schema(tmp_path: Path) -> None:
+    db = Database(_url(tmp_path / "empty.db"))
+
+    assert inspect(db.engine).get_table_names() == []
+
+
+def test_migration_is_idempotent_on_empty_database(tmp_path: Path) -> None:
+    url = _url(tmp_path / "current.db")
+
+    assert migrate_database(url) == HEAD_REVISION
+    assert migrate_database(url) == HEAD_REVISION
+
+    db = Database(url)
+    columns = {column["name"] for column in inspect(db.engine).get_columns("predictions_log")}
+    assert {"run_kind", "run_id"} <= columns
+    with db.engine.connect() as connection:
+        revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    assert revision == HEAD_REVISION
+
+
+def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path: Path) -> None:
+    url = _url(tmp_path / "legacy.db")
+    db = Database(url)
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE predictions_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    match_id INTEGER,
+                    model_name VARCHAR(50),
+                    model_version VARCHAR(20),
+                    pred_home_win FLOAT,
+                    pred_draw FLOAT,
+                    pred_away_win FLOAT,
+                    created_at VARCHAR(30)
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log
+                    (match_id, model_name, model_version, pred_home_win, pred_draw,
+                     pred_away_win, created_at)
+                VALUES
+                    (7, 'model', '1', 0.1, 0.2, 0.7, '2024-01-01'),
+                    (7, 'model', '1', 0.7, 0.2, 0.1, '2024-01-02')
+                """
+            )
+        )
+
+    migrate_database(url)
+
+    assert (tmp_path / "legacy.db.pre-0001_harden.bak").is_file()
+    with db.engine.connect() as connection:
+        rows = (
+            connection.execute(
+                text("SELECT id, run_kind, pred_home_win FROM predictions_log WHERE match_id = 7")
+            )
+            .mappings()
+            .all()
+        )
+    assert [dict(row) for row in rows] == [{"id": 2, "run_kind": "legacy", "pred_home_win": 0.7}]
+
+
+def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path) -> None:
+    url = _url(tmp_path / "predictions.db")
+    migrate_database(url)
+    db = Database(url)
+
+    first_id = db.log_prediction(_prediction(pred_home_win=0.5))
+    second_id = db.log_prediction(_prediction(pred_home_win=0.6, run_id="rerun"))
+    backtest_id = db.log_prediction(_prediction(run_kind="backtest", run_id="holdout-v1"))
+
+    assert first_id == second_id
+    assert backtest_id != first_id
+    with db.engine.connect() as connection:
+        rows = (
+            connection.execute(
+                text(
+                    "SELECT run_kind, run_id, pred_home_win FROM predictions_log ORDER BY run_kind"
+                )
+            )
+            .mappings()
+            .all()
+        )
+    assert [dict(row) for row in rows] == [
+        {"run_kind": "backtest", "run_id": "holdout-v1", "pred_home_win": 0.5},
+        {"run_kind": "live", "run_id": "rerun", "pred_home_win": 0.6},
+    ]
+
+
+def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:
+    url = _url(tmp_path / "metrics.db")
+    migrate_database(url)
+    db = Database(url)
+    db.log_prediction(_prediction(actual_winner="HOME_TEAM", correct=True))
+    db.log_prediction(
+        _prediction(match_id=102, run_kind="backtest", actual_winner="HOME_TEAM", correct=False)
+    )
+    db.log_prediction(
+        _prediction(match_id=103, run_kind="demo", actual_winner="HOME_TEAM", correct=False)
+    )
+
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", run_kind="live") == {
+        "total": 1,
+        "correct": 1,
+        "accuracy_pct": 100.0,
+    }
+
+
+def test_failed_batch_is_rolled_back(tmp_path: Path) -> None:
+    url = _url(tmp_path / "transaction.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(IntegrityError):
+        db.upsert_matches(
+            [
+                {"match_id": 1, "source": "fixture", "home_team_name": "Valid"},
+                {"match_id": None, "source": "fixture", "home_team_name": "Invalid"},
+            ]
+        )
+
+    with db.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one() == 0
+
+
+def test_identical_odds_snapshot_replay_is_idempotent(tmp_path: Path) -> None:
+    url = _url(tmp_path / "snapshots.db")
+    migrate_database(url)
+    db = Database(url)
+    record = {
+        "source": "fixture",
+        "league_key": "premier_league",
+        "home_team": "A",
+        "away_team": "B",
+        "match_date": "2026-08-01T15:00:00+00:00",
+        "scraped_at": "2026-07-30T12:00:00+00:00",
+        "odds_home": 2.0,
+    }
+
+    db.insert_odds([record])
+    db.insert_odds([{**record, "odds_home": 1.9}])
+
+    with db.engine.connect() as connection:
+        row = connection.execute(text("SELECT COUNT(*), odds_home FROM odds")).one()
+    assert tuple(row) == (1, 1.9)
+
+
+def test_migration_deduplicates_legacy_odds_even_without_prediction_table(tmp_path: Path) -> None:
+    url = _url(tmp_path / "legacy-odds.db")
+    db = Database(url)
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE odds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source VARCHAR(50), league_key VARCHAR(50),
+                    home_team VARCHAR(100), away_team VARCHAR(100),
+                    match_date VARCHAR(30), scraped_at VARCHAR(30), odds_home FLOAT
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO odds
+                    (source, league_key, home_team, away_team, match_date, scraped_at, odds_home)
+                VALUES
+                    ('fixture', 'league', 'A', 'B', '2026-08-01', '2026-07-30', 2.0),
+                    ('fixture', 'league', 'A', 'B', '2026-08-01', '2026-07-30', 1.9)
+                """
+            )
+        )
+
+    migrate_database(url)
+
+    with db.engine.connect() as connection:
+        row = connection.execute(text("SELECT COUNT(*), odds_home FROM odds")).one()
+    assert tuple(row) == (1, 1.9)
+
+
+def test_demo_bootstrap_is_offline_labelled_and_idempotent(tmp_path: Path) -> None:
+    url = _url(tmp_path / "demo.db")
+
+    first = bootstrap_demo_data(url)
+    second = bootstrap_demo_data(url)
+
+    assert first == second == {"matches": 4, "predictions": 4}
+    db = Database(url)
+    with db.engine.connect() as connection:
+        run_kinds = (
+            connection.execute(text("SELECT DISTINCT run_kind FROM predictions_log"))
+            .scalars()
+            .all()
+        )
+    assert run_kinds == ["demo"]

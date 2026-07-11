@@ -13,6 +13,7 @@ import logging
 
 from config.settings import LEAGUES, SEASONS
 from db.database import Database
+from db.migrations import migrate_database
 from scrapers.fbref import FBrefScraper
 from scrapers.football_data import FootballDataScraper
 
@@ -59,6 +60,7 @@ def backfill_advanced_stats(db: Database):
 
 def main():
     logger.info("Starting historical data backfill...")
+    migrate_database()
     db = Database()
 
     logger.info("=== Phase 1: Match results ===")

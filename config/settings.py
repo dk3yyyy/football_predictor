@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import os
 from datetime import date
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 # Load any variables from .env file securely
 load_dotenv()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # ====================
 # Global Configurations
@@ -65,7 +68,13 @@ def parse_seasons(value: str | None, current_season: int) -> list[int]:
 
 CURRENT_SEASON = parse_current_season(os.getenv("FOOTBALL_CURRENT_SEASON"))
 SEASONS = parse_seasons(os.getenv("FOOTBALL_SEASONS"), CURRENT_SEASON)
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///db/football_predictor.db")
+
+
+def default_database_url() -> str:
+    return f"sqlite:///{PROJECT_ROOT / 'db' / 'football_predictor.db'}"
+
+
+DATABASE_URL = os.getenv("DATABASE_URL", default_database_url())
 
 # Dictionary of Custom League Keys (used internally) mapped to external API codes.
 LEAGUES = {

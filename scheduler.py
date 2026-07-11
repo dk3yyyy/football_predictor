@@ -1,154 +1,220 @@
-"""
-Scheduler — orchestrates all scraping jobs.
+"""Single-process APScheduler jobs with injected dependencies and observable failures."""
 
-Uses APScheduler with cron triggers.
-Each job catches its own exceptions so one failure doesn't kill the others.
-
-Run this as a long-running process:
-    python -m scheduler.runner
-
-Or trigger individual jobs manually:
-    from scheduler.runner import run_job
-    run_job("fixtures")
-"""
+from __future__ import annotations
 
 import logging
+import os
 import signal
 import sys
-from datetime import datetime
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
 
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import text
 
 from config.settings import CURRENT_SEASON, LEAGUES, SCHEDULE
 from db.database import Database
 from scrapers.fbref import FBrefScraper
 from scrapers.football_data import FootballDataScraper
 from scrapers.injuries import InjuryScraper
-from scrapers.odds import OddsScraper
+from scrapers.odds import ODDSPORTAL_LEAGUES, OddsScraper
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 logger = logging.getLogger(__name__)
 
-# Shared DB instance (thread-safe with SQLAlchemy connection pool)
-db = Database()
+
+@dataclass(frozen=True)
+class JobResult:
+    job_name: str
+    attempted: int
+    succeeded: int
+    failed: int
+    rows_written: int
+    failures: tuple[str, ...] = ()
 
 
-# ── Individual job functions ──────────────────────────────────────────────────
+class JobExecutionError(RuntimeError):
+    """A scheduler-visible partial or total job failure with structured context."""
+
+    def __init__(self, result: JobResult):
+        self.result = result
+        super().__init__(
+            f"{result.job_name} failed for {result.failed}/{result.attempted} units: "
+            f"{', '.join(result.failures)}"
+        )
 
 
-def job_fixtures():
-    """Scrape and store upcoming fixtures for all API leagues."""
-    logger.info("JOB fixtures — start")
-    scraper = FootballDataScraper()
-    all_fixtures = scraper.scrape_all_fixtures(days_ahead=14)
-    total = 0
-    for league_key, fixtures in all_fixtures.items():
-        n = db.upsert_matches(fixtures)
-        total += n
-        logger.info("  %s: %d fixtures stored", league_key, n)
-    logger.info("JOB fixtures — done (%d total)", total)
+def _raise_if_failed(result: JobResult) -> JobResult:
+    if result.failed:
+        raise JobExecutionError(result)
+    return result
 
 
-def job_results():
-    """Scrape and store recent results, then update prediction accuracy."""
-    logger.info("JOB results — start")
-    scraper = FootballDataScraper()
-    all_results = scraper.scrape_all_results(days_back=3)
-    total = 0
-    for _league_key, results in all_results.items():
-        n = db.upsert_matches(results)
-        total += n
-        # Backfill predictions with actual results
-        for match in results:
-            mid = match.get("match_id")
-            winner = match.get("winner")
-            if mid and winner:
-                db.update_predictions_for_match(mid, winner)
-    logger.info("JOB results — done (%d total)", total)
-
-    # Scrape match details for any finished match still missing lineups
-    _backfill_match_details(scraper)
-
-
-def _backfill_match_details(scraper: FootballDataScraper):
-    """Fetch lineups + events for recently finished matches lacking detail."""
-    with db.engine.connect() as conn:
-        from sqlalchemy import text
-
-        rows = conn.execute(
-            text("""
-            SELECT m.match_id FROM matches m
-            LEFT JOIN match_details md ON m.match_id = md.match_id
-            WHERE m.status = 'FINISHED'
-              AND md.match_id IS NULL
-            ORDER BY m.utc_date DESC
-            LIMIT 20
-        """)
-        ).fetchall()
-
-    for (match_id,) in rows:
-        try:
-            detail = scraper.scrape_match_detail(match_id)
-            db.insert_match_details(detail)
-            logger.debug("  detail stored for match %d", match_id)
-        except Exception as exc:
-            logger.warning("  detail scrape failed for %d: %s", match_id, exc)
-
-
-def job_squad_stats():
-    """Scrape FBref advanced stats for all configured leagues."""
-    logger.info("JOB squad_stats — start")
-    scraper = FBrefScraper()
-    for league_key in LEAGUES:
-        if LEAGUES[league_key] is None:
+def job_fixtures(
+    database: Database | None = None,
+    scraper: FootballDataScraper | None = None,
+    *,
+    leagues: Mapping[str, str | None] = LEAGUES,
+) -> JobResult:
+    database = database or Database()
+    scraper = scraper or FootballDataScraper()
+    attempted = succeeded = rows = 0
+    failures: list[str] = []
+    for league_key, external_code in leagues.items():
+        if external_code is None:
             continue
+        attempted += 1
         try:
-            stats = scraper.scrape_all_stats(league_key, CURRENT_SEASON)
-            db.insert_xg_stats(stats.get("xg", []))
-            db.insert_possession_stats(stats.get("possession", []))
-            db.insert_defensive_stats(stats.get("defense", []))
-            logger.info("  %s stats stored", league_key)
-        except Exception as exc:
-            logger.error("  squad_stats failed for %s: %s", league_key, exc)
-    logger.info("JOB squad_stats — done")
+            rows += database.upsert_matches(scraper.scrape_fixtures(league_key, days_ahead=14))
+            succeeded += 1
+        except Exception:
+            failures.append(league_key)
+            logger.exception("Fixture scrape failed for league=%s", league_key)
+    result = JobResult("fixtures", attempted, succeeded, len(failures), rows, tuple(failures))
+    logger.info("JOB fixtures complete: %s", result)
+    return _raise_if_failed(result)
 
 
-def job_injuries():
-    """Scrape current injury and suspension reports."""
-    logger.info("JOB injuries — start")
-    scraper = InjuryScraper()
+def _backfill_match_details(
+    database: Database, scraper: FootballDataScraper
+) -> tuple[int, tuple[str, ...]]:
+    with database.engine.connect() as connection:
+        rows = (
+            connection.execute(
+                text(
+                    """
+                SELECT m.match_id FROM matches m
+                LEFT JOIN match_details md ON m.match_id = md.match_id
+                WHERE m.status = 'FINISHED' AND md.match_id IS NULL
+                ORDER BY m.utc_date DESC LIMIT 20
+                """
+                )
+            )
+            .scalars()
+            .all()
+        )
+    stored = 0
+    failures: list[str] = []
+    for match_id in rows:
+        try:
+            database.insert_match_details(scraper.scrape_match_detail(match_id))
+            stored += 1
+        except Exception:
+            failures.append(str(match_id))
+            logger.exception("Match-detail scrape failed for match_id=%s", match_id)
+    return stored, tuple(failures)
+
+
+def job_results(
+    database: Database | None = None,
+    scraper: FootballDataScraper | None = None,
+    *,
+    leagues: Mapping[str, str | None] = LEAGUES,
+) -> JobResult:
+    database = database or Database()
+    scraper = scraper or FootballDataScraper()
+    attempted = succeeded = written = 0
+    failures: list[str] = []
+    for league_key, external_code in leagues.items():
+        if external_code is None:
+            continue
+        attempted += 1
+        try:
+            results = scraper.scrape_results(league_key, days_back=3)
+            written += database.upsert_matches(results)
+            for match in results:
+                if match.get("match_id") and match.get("winner"):
+                    database.update_predictions_for_match(match["match_id"], match["winner"])
+            succeeded += 1
+        except Exception:
+            failures.append(league_key)
+            logger.exception("Result scrape failed for league=%s", league_key)
+    detail_rows, detail_failures = _backfill_match_details(database, scraper)
+    failures.extend(f"match:{match_id}" for match_id in detail_failures)
+    result = JobResult(
+        "results",
+        attempted + len(detail_failures) + detail_rows,
+        succeeded + detail_rows,
+        len(failures),
+        written + detail_rows,
+        tuple(failures),
+    )
+    logger.info("JOB results complete: %s", result)
+    return _raise_if_failed(result)
+
+
+def job_squad_stats(
+    database: Database | None = None,
+    scraper: FBrefScraper | None = None,
+    *,
+    leagues: Mapping[str, str | None] = LEAGUES,
+    season: int = CURRENT_SEASON,
+) -> JobResult:
+    database = database or Database()
+    scraper = scraper or FBrefScraper()
+    attempted = succeeded = rows_written = 0
+    failures: list[str] = []
+    for league_key, external_code in leagues.items():
+        if external_code is None:
+            continue
+        attempted += 1
+        try:
+            stats = scraper.scrape_all_stats(league_key, season)
+            rows_written += database.insert_xg_stats(stats.get("xg", []))
+            rows_written += database.insert_possession_stats(stats.get("possession", []))
+            rows_written += database.insert_defensive_stats(stats.get("defense", []))
+            succeeded += 1
+        except Exception:
+            failures.append(league_key)
+            logger.exception(
+                "Squad-stats scrape failed for league=%s season=%s", league_key, season
+            )
+    result = JobResult(
+        "squad_stats", attempted, succeeded, len(failures), rows_written, tuple(failures)
+    )
+    logger.info("JOB squad_stats complete: %s", result)
+    return _raise_if_failed(result)
+
+
+def job_injuries(
+    database: Database | None = None, scraper: InjuryScraper | None = None
+) -> JobResult:
+    database = database or Database()
+    scraper = scraper or InjuryScraper()
     try:
-        records = scraper.scrape_all_teams()
-        n = db.insert_injuries(records)
-        logger.info("JOB injuries — done (%d records)", n)
-    except Exception as exc:
-        logger.error("JOB injuries failed: %s", exc)
+        rows = database.insert_injuries(scraper.scrape_all_teams())
+    except Exception:
+        logger.exception("Injury scrape failed")
+        raise JobExecutionError(JobResult("injuries", 1, 0, 1, 0, ("all-teams",))) from None
+    return JobResult("injuries", 1, 1, 0, rows)
 
 
-def job_odds():
-    """Scrape upcoming match odds from Oddsportal."""
-    logger.info("JOB odds — start")
-    scraper = OddsScraper()
-    try:
-        all_odds = scraper.scrape_all_leagues()
-        total = 0
-        for _league_key, records in all_odds.items():
-            n = db.insert_odds(records)
-            total += n
-        logger.info("JOB odds — done (%d records)", total)
-    except Exception as exc:
-        logger.error("JOB odds failed: %s", exc)
+def job_odds(
+    database: Database | None = None,
+    scraper: OddsScraper | None = None,
+    *,
+    leagues: Iterable[str] = tuple(ODDSPORTAL_LEAGUES),
+) -> JobResult:
+    database = database or Database()
+    scraper = scraper or OddsScraper()
+    attempted = succeeded = rows = 0
+    failures: list[str] = []
+    for league_key in leagues:
+        attempted += 1
+        try:
+            rows += database.insert_odds(scraper.scrape_league_odds(league_key))
+            succeeded += 1
+        except Exception:
+            failures.append(league_key)
+            logger.exception("Odds scrape failed for league=%s", league_key)
+    result = JobResult("odds", attempted, succeeded, len(failures), rows, tuple(failures))
+    return _raise_if_failed(result)
 
 
-# ── Job registry ──────────────────────────────────────────────────────────────
-
-JOBS = {
+JOBS: dict[str, Callable[[], JobResult]] = {
     "fixtures": job_fixtures,
     "results": job_results,
     "squad_stats": job_squad_stats,
@@ -157,70 +223,75 @@ JOBS = {
 }
 
 
-def run_job(name: str):
-    """Manually trigger a job by name. Useful for backfill and testing."""
-    fn = JOBS.get(name)
-    if not fn:
-        raise ValueError(f"Unknown job: {name}. Available: {list(JOBS)}")
+def run_job(name: str, *, jobs: Mapping[str, Callable[[], JobResult]] | None = None) -> JobResult:
+    registry = jobs or JOBS
+    function = registry.get(name)
+    if function is None:
+        raise ValueError(f"Unknown job: {name}. Available: {list(registry)}")
     logger.info("Manual trigger: %s", name)
-    fn()
+    return function()
 
 
-# ── Scheduler setup ───────────────────────────────────────────────────────────
+def on_job_executed(event: Any) -> None:
+    logger.info(
+        "Job '%s' completed at %s result=%s",
+        event.job_id,
+        datetime.now(timezone.utc).isoformat(),
+        event.retval,
+    )
 
 
-def on_job_executed(event):
-    logger.info("Job '%s' completed at %s", event.job_id, datetime.now().isoformat())
+def on_job_error(event: Any) -> None:
+    logger.error("Job '%s' failed: %s", event.job_id, event.exception)
 
 
-def on_job_error(event):
-    logger.error("Job '%s' crashed: %s", event.job_id, event.exception)
-
-
-def build_scheduler() -> BlockingScheduler:
+def build_scheduler(
+    *,
+    jobs: Mapping[str, Callable[[], JobResult]] | None = None,
+    schedule: Mapping[str, str] | None = None,
+    misfire_grace_time: int = 3600,
+) -> BlockingScheduler:
+    registry = jobs or JOBS
+    configured_schedule = schedule or SCHEDULE
     scheduler = BlockingScheduler(timezone="UTC")
     scheduler.add_listener(on_job_executed, EVENT_JOB_EXECUTED)
     scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)
-
-    for job_name, cron_expr in SCHEDULE.items():
-        fn = JOBS.get(job_name)
-        if not fn:
+    for job_name, cron_expression in configured_schedule.items():
+        function = registry.get(job_name)
+        if function is None:
             logger.warning("No function for scheduled job: %s", job_name)
             continue
         scheduler.add_job(
-            fn,
-            trigger=CronTrigger.from_crontab(cron_expr, timezone="UTC"),
+            function,
+            trigger=CronTrigger.from_crontab(cron_expression, timezone="UTC"),
             id=job_name,
             name=job_name,
-            misfire_grace_time=3600,  # run even if up to 1hr late
-            coalesce=True,  # skip duplicates if delayed
+            misfire_grace_time=misfire_grace_time,
+            coalesce=True,
+            max_instances=1,
+            replace_existing=True,
         )
-        logger.info("Scheduled '%s' → %s (UTC)", job_name, cron_expr)
-
     return scheduler
 
 
-def main():
-    logger.info("Starting football predictor scheduler...")
-
-    # Run fixtures immediately on start to populate the DB
-    logger.info("Initial data load on startup...")
-    try:
-        job_fixtures()
-    except Exception as exc:
-        logger.error("Initial fixtures load failed: %s", exc)
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+    )
+    logger.info("Starting single-process football predictor scheduler")
+    if os.getenv("SCHEDULER_RUN_ON_STARTUP", "").strip().lower() in {"1", "true", "yes"}:
+        run_job("fixtures")
 
     scheduler = build_scheduler()
 
-    def handle_shutdown(signum, frame):
-        logger.info("Shutdown signal received — stopping scheduler")
+    def handle_shutdown(signum: int, frame: object) -> None:
+        logger.info("Shutdown signal %s received", signum)
         scheduler.shutdown(wait=False)
         sys.exit(0)
 
     signal.signal(signal.SIGINT, handle_shutdown)
     signal.signal(signal.SIGTERM, handle_shutdown)
-
-    logger.info("Scheduler running. Press Ctrl+C to stop.")
     scheduler.start()
 
 

@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from config.settings import parse_current_season, parse_seasons, season_start_year
+from config.settings import PROJECT_ROOT as SETTINGS_ROOT
+from config.settings import (
+    default_database_url,
+    parse_current_season,
+    parse_seasons,
+    season_start_year,
+)
 from scrapers.fbref import FBrefScraper
 from scrapers.football_data import FootballDataScraper
 
@@ -19,6 +25,11 @@ def test_python_dotenv_is_a_declared_runtime_dependency() -> None:
         dependencies = tomllib.load(pyproject_file)["project"]["dependencies"]
 
     assert any(dependency.startswith("python-dotenv") for dependency in dependencies)
+
+
+def test_default_database_path_is_project_rooted() -> None:
+    expected = SETTINGS_ROOT / "db" / "football_predictor.db"
+    assert default_database_url() == f"sqlite:///{expected}"
 
 
 @pytest.mark.parametrize(

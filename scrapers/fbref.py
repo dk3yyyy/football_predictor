@@ -106,7 +106,8 @@ class FBrefScraper(BaseScraper):
 
         for tr in tbody.find_all("tr"):
             # Skip separator rows (class="thead" rows inside tbody)
-            if tr.get("class") and "thead" in tr.get("class"):
+            classes = tr.get("class")
+            if classes and "thead" in classes:
                 continue
 
             cells = tr.find_all(["td", "th"])

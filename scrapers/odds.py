@@ -22,6 +22,7 @@ from typing import Optional
 
 import requests
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 from config.settings import (
     ODDSPORTAL_BASE_URL,
@@ -109,7 +110,7 @@ class OddsScraper(BaseScraper):
 
         return records
 
-    def _parse_odds_row(self, row: BeautifulSoup, league_key: str) -> Optional[dict]:
+    def _parse_odds_row(self, row: Tag, league_key: str) -> Optional[dict]:
         """Extract odds from a single table row."""
         cells = row.find_all("td")
         if len(cells) < 5:
