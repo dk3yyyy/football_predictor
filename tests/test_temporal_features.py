@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from features.pipeline import FeaturePipeline
+
+
+def _matches() -> pd.DataFrame:
+    rows = [
+        (1, "2024-01-01T15:00:00Z", "A", "B", 2, 0, "HOME_TEAM"),
+        (2, "2024-01-04T15:00:00Z", "C", "A", 1, 1, "DRAW"),
+        (3, "2024-01-08T15:00:00Z", "A", "C", 0, 1, "AWAY_TEAM"),
+        (4, "2024-01-12T15:00:00Z", "B", "A", 0, 3, "AWAY_TEAM"),
+        (5, "2024-01-16T15:00:00Z", "A", "B", 4, 2, "HOME_TEAM"),
+        (6, "2024-01-20T15:00:00Z", "C", "A", 2, 0, "HOME_TEAM"),
+        (7, "2024-01-24T15:00:00Z", "A", "C", 1, 1, "DRAW"),
+    ]
+    return pd.DataFrame(
+        [
+            {
+                "source": "test",
+                "match_id": match_id,
+                "competition_id": 1,
+                "season": 2024,
+                "utc_date": kickoff,
+                "status": "FINISHED",
+                "home_team_name": home,
+                "away_team_name": away,
+                "home_goals_ft": home_goals,
+                "away_goals_ft": away_goals,
+                "winner": winner,
+            }
+            for match_id, kickoff, home, away, home_goals, away_goals, winner in rows
+        ]
+    )
+
+
+def _pipeline() -> FeaturePipeline:
+    return FeaturePipeline.__new__(FeaturePipeline)
+
+
+def _feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    pipeline = _pipeline()
+    canonical = pipeline.canonicalize_matches(frame)
+    featured = pipeline.compute_rolling_stats(canonical, window=5)
+    featured = pipeline.compute_h2h_stats(featured, window=5)
+    return pipeline.compute_elo_ratings(featured, k_factor=20, initial_elo=1500.0)
+
+
+def test_canonical_contract_sorts_stably_and_rejects_duplicate_row_keys() -> None:
+    pipeline = _pipeline()
+    shuffled = _matches().sample(frac=1, random_state=7)
+
+    canonical = pipeline.canonicalize_matches(shuffled)
+
+    assert canonical["match_id"].tolist() == list(range(1, 8))
+    assert canonical["row_key"].tolist() == [f"test:{value}" for value in range(1, 8)]
+    duplicate = pd.concat([shuffled, shuffled.iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate row_key"):
+        pipeline.canonicalize_matches(duplicate)
+
+
+def test_form_features_use_only_strictly_prior_matches() -> None:
+    original = _feature_frame(_matches())
+    mutated = _matches()
+    mutated.loc[mutated["match_id"] >= 5, ["home_goals_ft", "away_goals_ft", "winner"]] = [
+        99,
+        0,
+        "HOME_TEAM",
+    ]
+    changed = _feature_frame(mutated)
+
+    feature_columns = [
+        column
+        for column in original.columns
+        if column.startswith(("home_rolling_", "away_rolling_", "home_home_", "away_away_"))
+        or column in {"home_days_rest", "away_days_rest", "home_h2h_points", "away_h2h_points"}
+    ]
+    pd.testing.assert_series_equal(
+        original.loc[original["match_id"] == 5, feature_columns].iloc[0],
+        changed.loc[changed["match_id"] == 5, feature_columns].iloc[0],
+        check_names=False,
+    )
+    before_future = original.loc[original["match_id"] <= 5, feature_columns].reset_index(drop=True)
+    after_future = changed.loc[changed["match_id"] <= 5, feature_columns].reset_index(drop=True)
+    pd.testing.assert_frame_equal(before_future, after_future)
+
+
+def test_rest_and_venue_form_have_explicit_prior_history() -> None:
+    featured = _feature_frame(_matches())
+    match_three = featured.loc[featured["match_id"] == 3].iloc[0]
+    match_five = featured.loc[featured["match_id"] == 5].iloc[0]
+
+    assert match_three["home_days_rest"] == 4
+    assert match_three["home_rest_missing"] == 0
+    assert match_five["home_home_count"] == 2
+    assert match_five["home_home_form"] == pytest.approx(1.5)
+    assert featured.iloc[0]["home_rest_missing"] == 1
+
+
+def test_elo_updates_once_from_shared_pre_match_state_and_is_order_invariant() -> None:
+    frame = _matches().iloc[:3].copy()
+    frame.loc[frame["match_id"] <= 2, "utc_date"] = "2024-01-01T15:00:00Z"
+    pipeline = _pipeline()
+
+    first = pipeline.compute_elo_ratings(pipeline.canonicalize_matches(frame), k_factor=20)
+    second = pipeline.compute_elo_ratings(
+        pipeline.canonicalize_matches(frame.iloc[::-1]), k_factor=20
+    )
+
+    keyed = ["row_key", "home_elo", "away_elo", "elo_diff"]
+    pd.testing.assert_frame_equal(
+        first[keyed].sort_values("row_key").reset_index(drop=True),
+        second[keyed].sort_values("row_key").reset_index(drop=True),
+    )
+    assert first["home_elo"].tolist() == [1500.0, 1500.0, 1510.0]
+    assert first["away_elo"].tolist() == [1500.0, 1500.0, 1500.0]
