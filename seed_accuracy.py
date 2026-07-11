@@ -99,11 +99,14 @@ print(f"Inserted {len(predictions)} historical predictions")
 
 with db.engine.connect() as conn:
     from sqlalchemy import text
-    result = conn.execute(text('''
+
+    result = conn.execute(
+        text("""
         SELECT COUNT(*) as total,
             SUM(CASE WHEN correct=1 THEN 1 ELSE 0 END) as correct
         FROM predictions_log WHERE actual_winner IS NOT NULL
-    ''')).fetchone()
+    """)
+    ).fetchone()
 
     if result and result.total:
         print("=== Model Accuracy ===")
@@ -111,4 +114,4 @@ with db.engine.connect() as conn:
         print(f"Correct: {result.correct}")
         total = result.total
         correct = result.correct
-        print(f"Accuracy: {correct/total*100:.1f}%")
+        print(f"Accuracy: {correct / total * 100:.1f}%")

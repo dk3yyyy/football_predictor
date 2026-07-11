@@ -322,7 +322,9 @@ class Database:
         """Batch update all predictions for a match with the actual result."""
         with self.engine.begin() as conn:
             rows = conn.execute(
-                text("SELECT id, pred_home_win, pred_draw, pred_away_win FROM predictions_log WHERE match_id = :mid AND actual_winner IS NULL"),
+                text(
+                    "SELECT id, pred_home_win, pred_draw, pred_away_win FROM predictions_log WHERE match_id = :mid AND actual_winner IS NULL"
+                ),
                 {"mid": match_id},
             ).fetchall()
 

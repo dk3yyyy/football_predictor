@@ -60,6 +60,7 @@ page = st.sidebar.radio(
     index=0,
 )
 
+
 # Load data functions
 @st.cache_data(ttl=300)
 def load_metrics(live_only=True):
@@ -95,6 +96,7 @@ def load_upcoming(date_filter):
     """
     with db.engine.connect() as conn:
         df = pd.read_sql(text(query), conn, params={"dt": date_filter})
+
         # Calculate predicted winner from probabilities
         def get_winner(row):
             max_prob = max(row["pred_home_win"], row["pred_draw"], row["pred_away_win"])
@@ -104,6 +106,7 @@ def load_upcoming(date_filter):
                 return "AWAY"
             else:
                 return "DRAW"
+
         df["predicted_winner"] = df.apply(get_winner, axis=1)
         return df
 
@@ -120,6 +123,7 @@ def load_historical():
     """
     with db.engine.connect() as conn:
         df = pd.read_sql(text(query), conn)
+
         # Calculate predicted winner from probabilities
         def get_winner(row):
             max_prob = max(row["pred_home_win"], row["pred_draw"], row["pred_away_win"])
@@ -129,6 +133,7 @@ def load_historical():
                 return "AWAY"
             else:
                 return "DRAW"
+
         df["predicted_winner"] = df.apply(get_winner, axis=1)
         return df
 
@@ -216,7 +221,9 @@ if page == "📊 Dashboard":
                     col_a, col_b, col_c = st.columns([3, 2, 1])
                     with col_a:
                         st.markdown(f"**{row['home_team']} vs {row['away_team']}**")
-                        st.caption(f"{row['match_date'].strftime('%Y-%m-%d %H:%M') if hasattr(row['match_date'], 'strftime') else row['match_date']}")
+                        st.caption(
+                            f"{row['match_date'].strftime('%Y-%m-%d %H:%M') if hasattr(row['match_date'], 'strftime') else row['match_date']}"
+                        )
                     with col_b:
                         winner = row["predicted_winner"]
                         conf = row["confidence"]
@@ -227,7 +234,10 @@ if page == "📊 Dashboard":
                         else:
                             st.warning(f"🤝 Draw ({conf:.1%})")
                     with col_c:
-                        st.metric("Pred Goals", f"{row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}")
+                        st.metric(
+                            "Pred Goals",
+                            f"{row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}",
+                        )
                 st.divider()
 
     with col_right:
@@ -264,7 +274,9 @@ elif page == "🔮 Predictions":
             # Filters
             col1, col2 = st.columns(2)
             with col1:
-                teams = ["All"] + sorted(pd.unique(df_upcoming[["home_team", "away_team"]].values.ravel()).tolist())
+                teams = ["All"] + sorted(
+                    pd.unique(df_upcoming[["home_team", "away_team"]].values.ravel()).tolist()
+                )
                 selected_team = st.selectbox("Filter by team:", teams)
 
             with col2:
@@ -272,7 +284,8 @@ elif page == "🔮 Predictions":
 
             if selected_team != "All":
                 df_upcoming = df_upcoming[
-                    (df_upcoming["home_team"] == selected_team) | (df_upcoming["away_team"] == selected_team)
+                    (df_upcoming["home_team"] == selected_team)
+                    | (df_upcoming["away_team"] == selected_team)
                 ]
 
             # Display predictions
@@ -281,7 +294,9 @@ elif page == "🔮 Predictions":
                 if confidence < min_conf:
                     continue
 
-                with st.expander(f"{row['home_team']} vs {row['away_team']} - {row['match_date'].strftime('%Y-%m-%d') if hasattr(row['match_date'], 'strftime') else row['match_date']}"):
+                with st.expander(
+                    f"{row['home_team']} vs {row['away_team']} - {row['match_date'].strftime('%Y-%m-%d') if hasattr(row['match_date'], 'strftime') else row['match_date']}"
+                ):
                     col_a, col_b, col_c = st.columns(3)
 
                     with col_a:
@@ -296,7 +311,9 @@ elif page == "🔮 Predictions":
                         st.metric("Away Win", f"{row['pred_away_win']:.1%}")
                         st.progress(row["pred_away_win"])
 
-                    st.caption(f"Predicted Score: {row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}")
+                    st.caption(
+                        f"Predicted Score: {row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}"
+                    )
 
     with tab2:
         st.header("Historical Results")
@@ -387,7 +404,10 @@ elif page == "📈 Model Performance":
             st.caption("Higher values indicate more influential features")
 
         with tab2:
-            st.dataframe(fi_df.style.background_gradient(subset=["importance"], cmap="Greens"), use_container_width=True)
+            st.dataframe(
+                fi_df.style.background_gradient(subset=["importance"], cmap="Greens"),
+                use_container_width=True,
+            )
     else:
         st.warning("Feature importance data not available")
 
@@ -499,34 +519,54 @@ elif page == "✅ Results":
             st.subheader(f"Correct Predictions ({len(win_df)})")
             if not win_df.empty:
                 # Color the actual_winner column
-                styled = win_df[["match_date", "home_team", "away_team", "actual_winner", "pred_home_win", "pred_away_win"]].style.format({
-                    "pred_home_win": "{:.1%}",
-                    "pred_away_win": "{:.1%}"
-                })
+                styled = win_df[
+                    [
+                        "match_date",
+                        "home_team",
+                        "away_team",
+                        "actual_winner",
+                        "pred_home_win",
+                        "pred_away_win",
+                    ]
+                ].style.format({"pred_home_win": "{:.1%}", "pred_away_win": "{:.1%}"})
                 st.dataframe(styled, use_container_width=True)
 
         with losses_tab:
             loss_df = df[df["correct"] == 0].sort_values("match_date", ascending=False)
             st.subheader(f"Incorrect Predictions ({len(loss_df)})")
             if not loss_df.empty:
-                styled = loss_df[["match_date", "home_team", "away_team", "actual_winner", "pred_home_win", "pred_away_win"]].style.format({
-                    "pred_home_win": "{:.1%}",
-                    "pred_away_win": "{:.1%}"
-                })
+                styled = loss_df[
+                    [
+                        "match_date",
+                        "home_team",
+                        "away_team",
+                        "actual_winner",
+                        "pred_home_win",
+                        "pred_away_win",
+                    ]
+                ].style.format({"pred_home_win": "{:.1%}", "pred_away_win": "{:.1%}"})
                 st.dataframe(styled, use_container_width=True)
 
         with all_tab:
             st.subheader(f"All Results ({len(df)})")
+
             # Simple color mapping
             def color_correct(val):
                 color = "#d4edda" if val == 1 else "#f8d7da"
                 return f"background-color: {color}"
 
             st.dataframe(
-                df[["match_date", "home_team", "away_team", "actual_winner", "correct", "is_backtest"]].style.apply(
-                    color_correct, subset=["correct"]
-                ),
-                use_container_width=True
+                df[
+                    [
+                        "match_date",
+                        "home_team",
+                        "away_team",
+                        "actual_winner",
+                        "correct",
+                        "is_backtest",
+                    ]
+                ].style.apply(color_correct, subset=["correct"]),
+                use_container_width=True,
             )
 
 elif page == "ℹ️ About":
