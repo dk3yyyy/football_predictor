@@ -34,6 +34,7 @@ def _prediction(**overrides: object) -> dict:
         "run_kind": "live",
         "run_id": "live-2026-08-15",
         "artifact_id": "artifact-default",
+        "feature_data_cutoff": "2026-08-01T00:00:00+00:00",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -599,6 +600,7 @@ def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> 
         )
     )
     with db.engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
         connection.execute(
             text(
                 """
@@ -613,6 +615,7 @@ def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> 
                 """
             )
         )
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
     assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
         "total": 1,

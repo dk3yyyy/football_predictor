@@ -42,6 +42,13 @@ class RecordingDatabase:
         self.defense.extend(records)
         return len(records)
 
+    def insert_squad_stats(self, stats: dict[str, list[dict]]) -> int:
+        return (
+            self.insert_xg_stats(stats.get("xg", []))
+            + self.insert_possession_stats(stats.get("possession", []))
+            + self.insert_defensive_stats(stats.get("defense", []))
+        )
+
 
 class FixtureScraper:
     def scrape_fixtures(self, league_key: str, days_ahead: int) -> list[dict]:

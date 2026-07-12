@@ -57,6 +57,7 @@ assert callable(scheduler.main)
 assert callable(seed_accuracy.main)
 assert resources.files("migrations").joinpath("script.py.mako").is_file()
 assert resources.files("migrations").joinpath("versions", "0002_artifact_identity.py").is_file()
+assert resources.files("migrations").joinpath("versions", "0003_persistence_invariants.py").is_file()
 revision = migrate_database("sqlite:///" + str(Path.cwd() / "wheel-smoke.db"))
 assert revision == HEAD_REVISION
 print("wheel-smoke-ok", revision)
@@ -75,6 +76,6 @@ print("wheel-smoke-ok", revision)
         text=True,
     )
 
-    assert result.stdout.strip() == "wheel-smoke-ok 0002_artifact_identity"
+    assert result.stdout.strip() == "wheel-smoke-ok 0003_persistence_invariants"
     assert database_path.is_file()
     assert str(ROOT) not in result.stdout + result.stderr

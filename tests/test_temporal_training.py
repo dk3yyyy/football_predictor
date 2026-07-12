@@ -486,6 +486,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
             fixture["home_team_name"] = "Future Home"
             fixture["away_team_name"] = "Future Away"
             fixture["utc_date"] = pd.Timestamp("2026-01-01", tz="UTC")
+            fixture["feature_data_cutoff"] = pd.Timestamp("2025-12-01", tz="UTC")
             fixture["league_key"] = "synthetic"
             return fixture.head(max_matches)
 

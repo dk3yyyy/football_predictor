@@ -86,7 +86,11 @@ class FeaturePipeline:
         if len(duplicates):
             raise ValueError(f"duplicate row_key values: {sorted(duplicates)!r}")
 
-        result["utc_date"] = pd.to_datetime(result["utc_date"], utc=True, errors="raise")
+        raw_timestamps = result["utc_date"]
+        for value in raw_timestamps:
+            if pd.Timestamp(value).tzinfo is None:
+                raise ValueError("kickoff timestamps require an explicit timezone")
+        result["utc_date"] = pd.to_datetime(raw_timestamps, utc=True, errors="raise")
         if result[["home_team_name", "away_team_name", "utc_date"]].isna().any().any():
             raise ValueError("team names and kickoff timestamps cannot be missing")
 
@@ -346,8 +350,18 @@ class FeaturePipeline:
                 f"{MAX_FEATURE_HISTORY_MATCHES}; live features require a persisted temporal-state "
                 "checkpoint before generation can continue"
             )
+        if history.empty:
+            raise ValueError("live feature generation requires finished history for a data cutoff")
+        feature_data_cutoff = history["utc_date"].max()
+        fixture_kickoffs = pd.to_datetime(fixtures["utc_date"], utc=True, errors="raise")
+        if (feature_data_cutoff >= fixture_kickoffs).any():
+            raise ValueError("feature data cutoff must be strictly before every fixture kickoff")
         combined = pd.concat(
             [history.drop(columns=["row_key"], errors="ignore"), fixtures], ignore_index=True
         )
         featured = self.build_features(combined)
-        return featured.loc[featured["status"].isin(["SCHEDULED", "TIMED"])].reset_index(drop=True)
+        result = featured.loc[featured["status"].isin(["SCHEDULED", "TIMED"])].reset_index(
+            drop=True
+        )
+        result["feature_data_cutoff"] = feature_data_cutoff
+        return result

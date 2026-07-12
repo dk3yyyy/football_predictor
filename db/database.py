@@ -222,6 +222,14 @@ possession_stats = Table(
     Column("touches_att_third", Integer),
     Column("carries_into_box", Integer),
     Column("scraped_at", String(30)),
+    UniqueConstraint(
+        "source",
+        "league_key",
+        "season",
+        "team_name",
+        "scraped_at",
+        name="uq_possession_snapshot",
+    ),
 )
 
 defensive_stats = Table(
@@ -241,6 +249,14 @@ defensive_stats = Table(
     Column("pressures", Integer),
     Column("pressure_regains", Integer),
     Column("scraped_at", String(30)),
+    UniqueConstraint(
+        "source",
+        "league_key",
+        "season",
+        "team_name",
+        "scraped_at",
+        name="uq_defensive_snapshot",
+    ),
 )
 
 injury_reports = Table(
@@ -256,6 +272,14 @@ injury_reports = Table(
     Column("source", String(50)),
     Column("scraped_at", String(30)),
     Index("ix_injury_team_date", "team_name", "scraped_at"),
+    UniqueConstraint(
+        "source",
+        "team_name",
+        "player_name",
+        "status",
+        "scraped_at",
+        name="uq_injury_snapshot",
+    ),
 )
 
 odds_table = Table(
@@ -301,6 +325,7 @@ predictions_log = Table(
     Column("run_kind", String(20), nullable=False),
     Column("run_id", String(100), nullable=False),
     Column("artifact_id", String(100), nullable=False),
+    Column("feature_data_cutoff", String(30)),
     Column("pred_home_win", Float),
     Column("pred_draw", Float),
     Column("pred_away_win", Float),
@@ -318,6 +343,15 @@ predictions_log = Table(
     CheckConstraint(
         "actual_winner IS NULL OR actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')",
         name="ck_prediction_actual_winner",
+    ),
+    CheckConstraint(LIVE_PREDICTION_CHRONOLOGY_SQL, name="ck_live_prediction_chronology"),
+    CheckConstraint(
+        "run_kind <> 'live' OR (feature_data_cutoff IS NOT NULL "
+        "AND datetime(feature_data_cutoff) IS NOT NULL "
+        "AND (substr(feature_data_cutoff, -1) = 'Z' "
+        "OR substr(feature_data_cutoff, -6) = '+00:00') "
+        "AND julianday(feature_data_cutoff) < julianday(match_date))",
+        name="ck_live_feature_data_cutoff",
     ),
     UniqueConstraint(
         "match_id",
@@ -371,13 +405,46 @@ class Database:
         )
 
     def insert_possession_stats(self, records: list[dict]) -> int:
-        return self._bulk_insert(possession_stats, records)
+        return self._upsert(
+            possession_stats,
+            records,
+            conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
+        )
 
     def insert_defensive_stats(self, records: list[dict]) -> int:
-        return self._bulk_insert(defensive_stats, records)
+        return self._upsert(
+            defensive_stats,
+            records,
+            conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
+        )
 
     def insert_injuries(self, records: list[dict]) -> int:
-        return self._bulk_insert(injury_reports, records)
+        return self._upsert(
+            injury_reports,
+            records,
+            conflict_cols=["source", "team_name", "player_name", "status", "scraped_at"],
+        )
+
+    def insert_squad_stats(self, stats: dict[str, list[dict]]) -> int:
+        """Atomically persist one xG/possession/defense scrape snapshot."""
+        groups = (
+            (xg_stats, stats.get("xg", []), ["league_key", "season", "team_name", "scraped_at"]),
+            (
+                possession_stats,
+                stats.get("possession", []),
+                ["source", "league_key", "season", "team_name", "scraped_at"],
+            ),
+            (
+                defensive_stats,
+                stats.get("defense", []),
+                ["source", "league_key", "season", "team_name", "scraped_at"],
+            ),
+        )
+        written = 0
+        with self.engine.begin() as conn:
+            for table, records, conflict_cols in groups:
+                written += self._upsert_connection(conn, table, records, conflict_cols)
+        return written
 
     def insert_odds(self, records: list[dict]) -> int:
         return self._upsert(
@@ -436,6 +503,16 @@ class Database:
                     "live prediction created_at and match_date must be valid UTC timestamps "
                     "with created_at strictly before kickoff"
                 )
+            try:
+                feature_data_cutoff = _utc_timestamp(record.get("feature_data_cutoff"))
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "live prediction feature_data_cutoff must be a valid UTC timestamp before kickoff"
+                ) from None
+            if feature_data_cutoff >= match_date:
+                raise ValueError(
+                    "live prediction feature_data_cutoff must be a valid UTC timestamp before kickoff"
+                )
         _derive_correctness(record)
         if isinstance(record.get("features_json"), dict):
             record["features_json"] = json.dumps(record["features_json"])
@@ -461,6 +538,23 @@ class Database:
         with self.engine.begin() as conn:
             for clean in clean_records:
                 identity = {field: clean[field] for field in identity_fields}
+                existing_cutoff = conn.execute(
+                    text(
+                        """
+                        SELECT feature_data_cutoff FROM predictions_log
+                        WHERE match_id = :match_id AND model_name = :model_name
+                          AND model_version = :model_version AND run_kind = :run_kind
+                          AND artifact_id = :artifact_id
+                        """
+                    ),
+                    identity,
+                ).scalar_one_or_none()
+                if existing_cutoff is not None and existing_cutoff != clean.get(
+                    "feature_data_cutoff"
+                ):
+                    raise ValueError(
+                        "feature_data_cutoff differs from the existing prediction identity"
+                    )
                 stmt = sqlite_insert(predictions_log).values(clean)
                 update_values = {
                     column: stmt.excluded[column]
@@ -629,14 +723,25 @@ class Database:
     def _upsert(self, table: Table, records: list[dict], conflict_cols: list[str]) -> int:
         if not records:
             return 0
-        clean = [self._filter_cols(table, r) for r in records]
         with self.engine.begin() as conn:
-            stmt = sqlite_insert(table)
+            return self._upsert_connection(conn, table, records, conflict_cols)
+
+    def _upsert_connection(
+        self, conn, table: Table, records: list[dict], conflict_cols: list[str]
+    ) -> int:
+        if not records:
+            return 0
+        clean = [self._filter_cols(table, r) for r in records]
+        stmt = sqlite_insert(table)
+        update_values = {c: stmt.excluded[c] for c in clean[0] if c not in conflict_cols}
+        if update_values:
             stmt = stmt.on_conflict_do_update(
                 index_elements=conflict_cols,
-                set_={c: stmt.excluded[c] for c in clean[0] if c not in conflict_cols},
+                set_=update_values,
             )
-            conn.execute(stmt, clean)
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=conflict_cols)
+        conn.execute(stmt, clean)
         return len(clean)
 
     def _bulk_insert(self, table: Table, records: list[dict]) -> int:

@@ -50,9 +50,7 @@ def backfill_advanced_stats(db: Database):
             logger.info("Backfilling %s season %d advanced stats...", league_key, season)
             try:
                 stats = scraper.scrape_all_stats(league_key, season)
-                db.insert_xg_stats(stats.get("xg", []))
-                db.insert_possession_stats(stats.get("possession", []))
-                db.insert_defensive_stats(stats.get("defense", []))
+                db.insert_squad_stats(stats)
                 logger.info("  stored xg, possession, defense stats")
             except Exception as exc:
                 logger.error("  failed: %s", exc)

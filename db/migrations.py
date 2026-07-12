@@ -9,12 +9,12 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import CheckConstraint, UniqueConstraint, create_engine, inspect, text
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, create_engine, inspect, text
 
 from config.settings import DATABASE_URL
 from db.database import metadata as application_metadata
 
-HEAD_REVISION = "0002_artifact_identity"
+HEAD_REVISION = "0003_persistence_invariants"
 EXPECTED_COLUMNS = {
     table_name: {
         column.name: (str(column.type).upper(), column.nullable) for column in table.columns
@@ -38,6 +38,14 @@ EXPECTED_CHECK_CONSTRAINTS = {
         str(constraint.name): re.sub(r"[\s\"`\[\]]+", "", str(constraint.sqltext)).lower()
         for constraint in table.constraints
         if isinstance(constraint, CheckConstraint) and constraint.name
+    }
+    for table_name, table in application_metadata.tables.items()
+}
+EXPECTED_INDEXES = {
+    table_name: {
+        str(index.name): (tuple(column.name for column in index.columns), bool(index.unique))
+        for index in table.indexes
+        if isinstance(index, Index) and index.name
     }
     for table_name, table in application_metadata.tables.items()
 }
@@ -114,6 +122,25 @@ def validate_schema_connection(connection) -> None:
         for name, expected_sql in expected_check_constraints.items():
             if name in actual_check_constraints and actual_check_constraints[name] != expected_sql:
                 errors.append(f"{table_name} check constraint {name} differs")
+    for table_name, expected_indexes in EXPECTED_INDEXES.items():
+        if table_name not in tables:
+            continue
+        actual_indexes = {
+            str(index["name"]): (
+                tuple(index.get("column_names") or ()),
+                bool(index.get("unique")),
+            )
+            for index in inspector.get_indexes(table_name)
+            if index.get("name")
+        }
+        if missing_names := expected_indexes.keys() - actual_indexes.keys():
+            errors.append(f"{table_name} missing indexes: {sorted(missing_names)}")
+        for name, expected_definition in expected_indexes.items():
+            if name in actual_indexes and actual_indexes[name] != expected_definition:
+                errors.append(
+                    f"{table_name} index {name} differs: expected {expected_definition}, "
+                    f"found {actual_indexes[name]}"
+                )
     if errors:
         raise RuntimeError("schema compatibility validation failed: " + "; ".join(errors))
 

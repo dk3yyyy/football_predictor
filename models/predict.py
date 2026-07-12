@@ -43,6 +43,8 @@ def get_predictions(
     missing_features = sorted(set(resolved_bundle.feature_names) - set(predict_df.columns))
     if missing_features:
         raise ValueError(f"fixture feature frame is missing required fields: {missing_features}")
+    if "feature_data_cutoff" not in predict_df:
+        raise ValueError("fixture feature frame is missing required field: feature_data_cutoff")
     X_base = predict_df[resolved_bundle.feature_names]
     resolved_bundle.validate_base_features(X_base)
     pred_home = resolved_bundle.home_goal_model.predict(X_base)
@@ -58,6 +60,10 @@ def get_predictions(
     metadata = resolved_bundle.metadata
     predictions = []
     for position, (_, row) in enumerate(predict_df.iterrows()):
+        cutoff = row["feature_data_cutoff"]
+        if getattr(cutoff, "tzinfo", None) is None:
+            raise ValueError("feature_data_cutoff must include an explicit timezone")
+        cutoff_iso = cutoff.tz_convert("UTC").isoformat()
         feature_snapshot = X_full.iloc[position].to_dict()
         feature_snapshot["artifact_training_cutoff"] = metadata["training_cutoff"]
         feature_snapshot["artifact_schema_version"] = metadata["schema_version"]
@@ -75,6 +81,7 @@ def get_predictions(
                 f"{metadata['model_name']}:{metadata['model_version']}:{metadata['build_id'][:12]}"
             ),
             "artifact_id": metadata["build_id"],
+            "feature_data_cutoff": cutoff_iso,
             "pred_away_win": float(probabilities[position][0]),
             "pred_draw": float(probabilities[position][1]),
             "pred_home_win": float(probabilities[position][2]),

@@ -81,6 +81,7 @@ class SyntheticServingPipeline:
         frame["home_team_name"] = "Future Home"
         frame["away_team_name"] = "Future Away"
         frame["utc_date"] = pd.Timestamp("2027-01-01", tz="UTC")
+        frame["feature_data_cutoff"] = pd.Timestamp("2026-12-01", tz="UTC")
         frame["league_key"] = "synthetic"
         return frame.head(max_matches)
 

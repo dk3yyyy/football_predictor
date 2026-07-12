@@ -164,6 +164,7 @@ class _BoundRecordingPipeline:
                     "home_team_name": "Home",
                     "away_team_name": "Away",
                     "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
+                    "feature_data_cutoff": pd.Timestamp("2026-08-01T15:00:00Z"),
                     "league_key": "premier_league",
                     "rating": 1.0,
                 }

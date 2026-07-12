@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import sqlite3
+import tomllib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from db.database import Database
+from db.migrations import migrate_database
+from features.pipeline import FeaturePipeline
+from models.predict import get_predictions
+from scheduler import JobExecutionError, job_squad_stats
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _url(path: Path) -> str:
+    return f"sqlite:///{path}"
+
+
+class _GoalModel:
+    def predict(self, frame: pd.DataFrame) -> np.ndarray:
+        return np.ones(len(frame))
+
+
+class _OutcomeModel:
+    def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
+        return np.tile(np.array([0.2, 0.3, 0.5]), (len(frame), 1))
+
+
+class _Bundle:
+    feature_names = ["rating"]
+    outcome_feature_names = [
+        "rating",
+        "predicted_home_goals",
+        "predicted_away_goals",
+        "predicted_goal_diff",
+    ]
+    home_goal_model = _GoalModel()
+    away_goal_model = _GoalModel()
+    outcome_model = _OutcomeModel()
+    metadata = {
+        "model_name": "test-model",
+        "model_version": "1.0",
+        "training_cutoff": "2026-01-01T00:00:00+00:00",
+        "schema_version": "2",
+        "build_id": "a" * 64,
+    }
+
+    def validate_base_features(self, frame: pd.DataFrame) -> None:
+        assert list(frame.columns) == self.feature_names
+
+
+class _Pipeline:
+    cutoff = "2026-08-01T15:00:00Z"
+
+    def build_fixtures_predict_set(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {
+                    "match_id": 501,
+                    "home_team_name": "Home",
+                    "away_team_name": "Away",
+                    "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
+                    "feature_data_cutoff": pd.Timestamp(self.cutoff),
+                    "league_key": "premier_league",
+                    "rating": 1.0,
+                }
+            ]
+        )
+
+
+def test_snapshot_replays_are_idempotent(tmp_path: Path) -> None:
+    url = _url(tmp_path / "snapshots.db")
+    migrate_database(url)
+    db = Database(url)
+    common = {
+        "source": "fixture",
+        "league_key": "premier_league",
+        "season": 2026,
+        "team_name": "A",
+        "scraped_at": "2026-07-30T12:00:00+00:00",
+    }
+    possession = {**common, "possession_pct": 55.0}
+    defense = {**common, "tackles": 10}
+    injury = {
+        "source": "fixture",
+        "team_name": "A",
+        "player_name": "Player One",
+        "status": "injured",
+        "scraped_at": "2026-07-30T12:00:00+00:00",
+    }
+
+    db.insert_possession_stats([possession])
+    db.insert_possession_stats([{**possession, "possession_pct": 56.0}])
+    db.insert_defensive_stats([defense])
+    db.insert_defensive_stats([{**defense, "tackles": 11}])
+    db.insert_injuries([injury])
+    db.insert_injuries([{**injury, "reason": "updated"}])
+
+    with db.engine.connect() as connection:
+        counts = {
+            table: connection.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+            for table in ("possession_stats", "defensive_stats", "injury_reports")
+        }
+    assert counts == {"possession_stats": 1, "defensive_stats": 1, "injury_reports": 1}
+
+
+def test_squad_stats_job_is_atomic_on_mid_snapshot_failure(tmp_path: Path) -> None:
+    url = _url(tmp_path / "atomic-squad.db")
+    migrate_database(url)
+    database = Database(url)
+
+    class InvalidSecondWriteScraper:
+        def scrape_all_stats(self, league_key: str, season: int) -> dict[str, list[dict]]:
+            common = {
+                "source": "fixture",
+                "league_key": league_key,
+                "season": season,
+                "team_name": "A",
+                "scraped_at": "2026-07-30T12:00:00+00:00",
+            }
+            return {
+                "xg": [{**common, "xg": 1.2}],
+                "possession": [{**common, "possession_pct": object()}],
+                "defense": [{**common, "tackles": 10}],
+            }
+
+    with pytest.raises(JobExecutionError):
+        job_squad_stats(
+            database,
+            InvalidSecondWriteScraper(),
+            leagues={"premier_league": "PL"},
+            season=2026,
+        )
+
+    with database.engine.connect() as connection:
+        assert [
+            connection.exec_driver_sql(f"SELECT COUNT(*) FROM {table}").scalar_one()
+            for table in ("xg_stats", "possession_stats", "defensive_stats")
+        ] == [0, 0, 0]
+
+
+def test_head_stamped_schema_missing_named_index_is_rejected(tmp_path: Path) -> None:
+    database_path = tmp_path / "missing-index.db"
+    migrate_database(_url(database_path))
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("DROP INDEX ix_odds_teams_date")
+
+    with pytest.raises(RuntimeError, match="odds missing indexes.*ix_odds_teams_date"):
+        migrate_database(_url(database_path))
+
+
+def test_direct_sql_rejects_post_kickoff_live_prediction(tmp_path: Path) -> None:
+    url = _url(tmp_path / "direct-sql.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(IntegrityError):
+        with db.engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO predictions_log (
+                        match_id, match_date, model_name, model_version, run_kind, run_id,
+                        artifact_id, feature_data_cutoff, created_at
+                    ) VALUES (
+                        999, '2026-08-15T15:00:00+00:00', 'model', '1', 'live', 'run',
+                        'artifact', '2026-08-01T00:00:00+00:00',
+                        '2026-08-15T15:00:01+00:00'
+                    )
+                    """
+                )
+            )
+
+
+def test_canonicalization_rejects_naive_kickoff() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "source": "fixture",
+                "match_id": 1,
+                "utc_date": "2026-01-01T12:00:00",
+                "home_team_name": "A",
+                "away_team_name": "B",
+                "status": "SCHEDULED",
+            }
+        ]
+    )
+
+    with pytest.raises(ValueError, match="explicit timezone"):
+        FeaturePipeline.canonicalize_matches(frame)
+
+
+def test_prediction_persists_cutoff_and_rejects_retry_drift(tmp_path: Path) -> None:
+    url = _url(tmp_path / "feature-cutoff.db")
+    migrate_database(url)
+    database = Database(url)
+    first = get_predictions(database=database, bundle=_Bundle(), pipeline=_Pipeline())
+    assert first[0]["feature_data_cutoff"] == "2026-08-01T15:00:00+00:00"
+
+    class DriftedPipeline(_Pipeline):
+        cutoff = "2026-08-02T15:00:00Z"
+
+    with pytest.raises(ValueError, match="feature_data_cutoff.*existing prediction"):
+        get_predictions(database=database, bundle=_Bundle(), pipeline=DriftedPipeline())
+
+
+def test_migration_deduplicates_legacy_snapshot_rows(tmp_path: Path) -> None:
+    database_path = tmp_path / "legacy-snapshots.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "CREATE TABLE possession_stats (id INTEGER PRIMARY KEY, source VARCHAR(50), "
+            "league_key VARCHAR(50), season INTEGER, team_name VARCHAR(100), "
+            "possession_pct FLOAT, progressive_passes INTEGER, progressive_carries INTEGER, "
+            "touches_att_third INTEGER, carries_into_box INTEGER, scraped_at VARCHAR(30))"
+        )
+        connection.executemany(
+            "INSERT INTO possession_stats "
+            "(id, source, league_key, season, team_name, possession_pct, scraped_at) "
+            "VALUES (?, 'fixture', 'league', 2026, 'A', ?, 'cutoff')",
+            [(1, 55.0), (2, 56.0)],
+        )
+
+    migrate_database(_url(database_path))
+
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*), possession_pct FROM possession_stats"
+        ).fetchone() == (1, 56.0)
+
+
+def test_migration_preserves_unverifiable_live_rows_as_explicit_legacy(tmp_path: Path) -> None:
+    database_path = tmp_path / "prior-head.db"
+    url = _url(database_path)
+    config = Config()
+    config.attributes["configure_logger"] = False
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "0002_artifact_identity")
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO predictions_log (
+                match_id, match_date, model_name, model_version, run_kind, run_id,
+                artifact_id, created_at
+            ) VALUES (1, '2026-08-15T15:00:00+00:00', 'model', '1', 'live', 'run',
+                      'artifact', '2026-08-01T00:00:00+00:00')
+            """
+        )
+
+    migrate_database(url)
+
+    with sqlite3.connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT run_kind, artifact_id, feature_data_cutoff FROM predictions_log"
+        ).fetchone()
+    assert row == ("legacy", "artifact:unverified-cutoff-1", None)
+
+
+def test_documentation_and_dependencies_match_current_contract() -> None:
+    readme = (ROOT / "README.md").read_text()
+    with (ROOT / "pyproject.toml").open("rb") as pyproject_file:
+        config = tomllib.load(pyproject_file)
+
+    assert "binds source, competition and season coverage into bundle metadata" in readme
+    assert "Coverage metadata unavailable" in readme
+    assert (
+        "Current model bundles do not record provider, competition or season coverage."
+        not in readme
+    )
+    assert not any(
+        dependency.startswith("lxml") for dependency in config["project"]["dependencies"]
+    )
+    assert config["build-system"]["requires"] == ["setuptools==80.9.0"]
+    assert "setuptools==80.9.0" in config["project"]["optional-dependencies"]["dev"]

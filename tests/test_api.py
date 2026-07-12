@@ -319,6 +319,7 @@ def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Pa
         "model_version": "1",
         "run_id": "run",
         "artifact_id": "artifact-1",
+        "feature_data_cutoff": "2025-12-31T00:00:00+00:00",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -351,6 +352,7 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
         "model_version": "1",
         "run_id": "run",
         "artifact_id": "artifact-1",
+        "feature_data_cutoff": "2025-12-30T00:00:00+00:00",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -393,6 +395,7 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
 def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -> None:
     db = _database(tmp_path)
     with db.engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
         connection.execute(
             text(
                 """
@@ -407,6 +410,7 @@ def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -
                 """
             )
         )
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
     response = _client(db).get("/metrics", params={"model_name": "model", "model_version": "1"})
 
@@ -417,6 +421,7 @@ def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -
 def test_api_upcoming_excludes_historical_invalid_live_rows(tmp_path: Path) -> None:
     db = _database(tmp_path)
     with db.engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
         connection.execute(
             text(
                 """
@@ -430,6 +435,7 @@ def test_api_upcoming_excludes_historical_invalid_live_rows(tmp_path: Path) -> N
                 """
             )
         )
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
     response = _client(db).get("/predictions/upcoming")
 

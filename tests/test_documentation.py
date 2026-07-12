@@ -95,6 +95,7 @@ def test_migration_runtime_assets_are_included_in_built_packages() -> None:
     assert migration_package.joinpath("env.py").is_file()
     assert migration_package.joinpath("versions", "0001_harden_schema.py").is_file()
     assert migration_package.joinpath("versions", "0002_artifact_identity.py").is_file()
+    assert migration_package.joinpath("versions", "0003_persistence_invariants.py").is_file()
 
 
 def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:

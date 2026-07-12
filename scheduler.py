@@ -171,9 +171,7 @@ def job_squad_stats(
         attempted += 1
         try:
             stats = scraper.scrape_all_stats(league_key, season)
-            rows_written += database.insert_xg_stats(stats.get("xg", []))
-            rows_written += database.insert_possession_stats(stats.get("possession", []))
-            rows_written += database.insert_defensive_stats(stats.get("defense", []))
+            rows_written += database.insert_squad_stats(stats)
             succeeded += 1
         except Exception:
             failures.append(league_key)

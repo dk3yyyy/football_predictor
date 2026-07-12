@@ -105,7 +105,7 @@ Inspect the backfill logs and database coverage before training; `backfill.py` c
 
 `models.train` freezes the first evaluation split in `models/model_bundle.holdout.json`, then writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` after successful training. The holdout contract records explicit train, calibration and test row-key manifests, chronological boundaries, and content hashes. Later rows after the frozen test window do not silently move the evaluation set; missing, changed or newly inserted historical rows fail closed. Creating a different holdout requires an intentional new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version, so a rotated evaluation cannot share live prediction identity with the previous artifact; the trainer software version is recorded separately. `seed_accuracy.py` requires the bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
 
-The training artifact records model/schema/evaluation versions, split boundaries and counts, holdout row-key and content hashes, label order, scores, baselines, calibration method and limitations. The current trainer does not bind source, competition and season coverage into bundle metadata, so the dashboard reports `Coverage metadata unavailable` rather than inferring it.
+The training artifact records model/schema/evaluation versions, split boundaries and counts, holdout row-key and content hashes, label order, scores, baselines, calibration method and limitations. The current trainer binds source, competition and season coverage into bundle metadata. The dashboard renders that verified coverage and reports `Coverage metadata unavailable` only for older or incomplete artifacts rather than inferring it.
 
 ### Backtesting is not live forecasting
 
@@ -233,7 +233,7 @@ Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=sy
 - A historical holdout can still become stale under distribution shift.
 - Live accuracy alone does not measure probability quality.
 - The API `/metrics` route does not expose log loss, Brier score, calibration error or evaluation dates.
-- Current model bundles do not record provider, competition or season coverage.
+- Current model bundles record source, competition and season coverage; older or incomplete artifacts remain explicitly unavailable.
 - Expected goals are model estimates, not exact-score forecasts.
 - The scheduler is single-process and in-memory.
 - Live feature reconstruction currently fails closed above 5,000 finished matches until a persisted temporal-state design is added.
