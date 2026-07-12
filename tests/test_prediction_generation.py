@@ -80,3 +80,19 @@ def test_duplicate_live_generation_upserts_one_deterministic_identity(tmp_path: 
             .one()
         )
     assert dict(rows) == {"run_kind": "live", "run_id": "test-model:1.0", "count": 1}
+
+
+def test_generation_rerun_does_not_erase_recorded_result(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'evaluated-generation.db'}"
+    migrate_database(url)
+    database = Database(url)
+    get_predictions(database=database, bundle=Bundle(), pipeline=Pipeline())
+    database.update_predictions_for_match(501, "HOME_TEAM")
+
+    get_predictions(database=database, bundle=Bundle(), pipeline=Pipeline())
+
+    with database.engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT actual_winner, correct FROM predictions_log WHERE match_id = 501")
+        ).one()
+    assert tuple(row) == ("HOME_TEAM", True)

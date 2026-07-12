@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import Column, Integer, Table, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, StatementError
 
 from db.database import Database
 from db.database import metadata as application_metadata
@@ -155,6 +155,52 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
         {"run_kind": "backtest", "run_id": "holdout-v1", "pred_home_win": 0.5},
         {"run_kind": "live", "run_id": "rerun", "pred_home_win": 0.6},
     ]
+
+
+def test_prediction_rerun_preserves_existing_evaluation(tmp_path: Path) -> None:
+    url = _url(tmp_path / "evaluated.db")
+    migrate_database(url)
+    db = Database(url)
+    prediction_id = db.log_prediction(
+        _prediction(actual_winner="HOME_TEAM", correct=True, created_at="2026-08-01T00:00:00Z")
+    )
+
+    rerun_id = db.log_prediction(
+        _prediction(
+            pred_home_win=0.7,
+            actual_winner=None,
+            correct=None,
+            created_at="2026-08-02T00:00:00Z",
+        )
+    )
+
+    assert rerun_id == prediction_id
+    with db.engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT pred_home_win, actual_winner, correct, created_at "
+                "FROM predictions_log WHERE id = :id"
+            ),
+            {"id": prediction_id},
+        ).one()
+    assert tuple(row) == (0.7, "HOME_TEAM", True, "2026-08-01T00:00:00Z")
+
+
+def test_prediction_batch_rolls_back_when_any_write_fails(tmp_path: Path) -> None:
+    url = _url(tmp_path / "prediction-transaction.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(StatementError):
+        db.log_predictions(
+            [
+                _prediction(match_id=201),
+                _prediction(match_id=202, pred_home_win=object()),
+            ]
+        )
+
+    with db.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
 
 
 def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:

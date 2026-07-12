@@ -67,8 +67,10 @@ def get_predictions(
             "actual_winner": None,
             "correct": None,
         }
-        resolved_database.log_prediction(record)
         predictions.append(record)
+
+    resolved_database.log_predictions(predictions)
+    for record in predictions:
         logger.info(
             "PREDICT: %s vs %s | Home: %.1f%% | Draw: %.1f%% | Away: %.1f%%",
             record["home_team"],

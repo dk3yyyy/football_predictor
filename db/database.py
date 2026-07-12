@@ -34,6 +34,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    func,
     text,
 )
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -325,7 +326,7 @@ class Database:
             ],
         )
 
-    def log_prediction(self, record: dict) -> int:
+    def _prepare_prediction(self, record: dict) -> dict:
         record = {**record}
         required = ("match_id", "model_name", "model_version", "run_kind", "run_id")
         missing = [field for field in required if record.get(field) in (None, "")]
@@ -336,34 +337,53 @@ class Database:
         if isinstance(record.get("features_json"), dict):
             record["features_json"] = json.dumps(record["features_json"])
         record.setdefault("created_at", datetime.now(timezone.utc).isoformat())
-        clean = self._filter_cols(predictions_log, record)
-        identity = {
-            field: clean[field] for field in ("match_id", "model_name", "model_version", "run_kind")
-        }
+        return self._filter_cols(predictions_log, record)
+
+    def log_prediction(self, record: dict) -> int:
+        """Transactionally upsert one prediction and return its stable database ID."""
+        return self.log_predictions([record])[0]
+
+    def log_predictions(self, records: list[dict]) -> list[int]:
+        """Atomically upsert a prediction batch without erasing recorded outcomes on reruns."""
+        if not records:
+            return []
+        clean_records = [self._prepare_prediction(record) for record in records]
+        identity_fields = ("match_id", "model_name", "model_version", "run_kind")
+        prediction_ids: list[int] = []
         with self.engine.begin() as conn:
-            stmt = sqlite_insert(predictions_log).values(clean)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=list(identity),
-                set_={
+            for clean in clean_records:
+                identity = {field: clean[field] for field in identity_fields}
+                stmt = sqlite_insert(predictions_log).values(clean)
+                update_values = {
                     column: stmt.excluded[column]
                     for column in clean
-                    if column not in identity and column != "id"
-                },
-            )
-            conn.execute(stmt)
-            prediction_id = conn.execute(
-                text(
-                    """
-                    SELECT id FROM predictions_log
-                    WHERE match_id = :match_id
-                      AND model_name = :model_name
-                      AND model_version = :model_version
-                      AND run_kind = :run_kind
-                    """
-                ),
-                identity,
-            ).scalar_one()
-        return int(prediction_id)
+                    if column not in identity_fields
+                    and column not in {"id", "created_at", "actual_winner", "correct"}
+                }
+                for outcome_field in ("actual_winner", "correct"):
+                    if outcome_field in clean:
+                        update_values[outcome_field] = func.coalesce(
+                            stmt.excluded[outcome_field], predictions_log.c[outcome_field]
+                        )
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=list(identity_fields),
+                    set_=update_values,
+                )
+                conn.execute(stmt)
+                prediction_id = conn.execute(
+                    text(
+                        """
+                        SELECT id FROM predictions_log
+                        WHERE match_id = :match_id
+                          AND model_name = :model_name
+                          AND model_version = :model_version
+                          AND run_kind = :run_kind
+                        """
+                    ),
+                    identity,
+                ).scalar_one()
+                prediction_ids.append(int(prediction_id))
+        return prediction_ids
 
     def update_prediction_result(self, prediction_id: int, actual_winner: str):
         """Fill in actual result after a match finishes."""
