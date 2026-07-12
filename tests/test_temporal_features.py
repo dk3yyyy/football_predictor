@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +10,16 @@ import features.pipeline as pipeline_module
 from db.database import Database
 from db.migrations import migrate_database
 from features.pipeline import FeaturePipeline
+
+
+def _freeze_pipeline_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = cls(2026, 1, 1, tzinfo=timezone.utc)
+            return fixed if tz is not None else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(pipeline_module, "datetime", FixedDatetime)
 
 
 def _matches() -> pd.DataFrame:
@@ -139,6 +150,7 @@ def test_finished_match_limit_keeps_most_recent_history_in_chronological_order(
 def test_fixture_feature_generation_loads_complete_history_below_operational_ceiling(
     tmp_path: Path, monkeypatch
 ) -> None:
+    _freeze_pipeline_clock(monkeypatch)
     url = f"sqlite:///{tmp_path / 'fixture-history-bound.db'}"
     migrate_database(url)
     database = Database(url)
@@ -189,6 +201,7 @@ def test_fixture_feature_generation_loads_complete_history_below_operational_cei
 def test_fixture_feature_generation_refuses_history_above_operational_ceiling(
     tmp_path: Path, monkeypatch
 ) -> None:
+    _freeze_pipeline_clock(monkeypatch)
     url = f"sqlite:///{tmp_path / 'oversized-fixture-history.db'}"
     migrate_database(url)
     database = Database(url)

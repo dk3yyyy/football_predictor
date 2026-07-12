@@ -277,6 +277,10 @@ def _upgrade_legacy_predictions(bind) -> None:
                 """
                 UPDATE predictions_log
                 SET correct = CASE
+                    WHEN actual_winner NOT IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')
+                         OR pred_home_win IS NULL
+                         OR pred_draw IS NULL
+                         OR pred_away_win IS NULL THEN NULL
                     WHEN actual_winner = 'HOME_TEAM'
                          AND pred_home_win > pred_draw
                          AND pred_home_win > pred_away_win THEN TRUE

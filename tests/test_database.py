@@ -213,6 +213,51 @@ def test_legacy_migration_recomputes_partial_conflicting_evaluation(tmp_path: Pa
     assert tuple(row) == (2, 0.1, 0.8, 0.1, "DRAW", True)
 
 
+def test_legacy_migration_does_not_invent_correctness_without_complete_probabilities(
+    tmp_path: Path,
+) -> None:
+    url = _url(tmp_path / "legacy-incomplete-probabilities.db")
+    db = Database(url)
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE predictions_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    match_id INTEGER,
+                    model_name VARCHAR(50),
+                    model_version VARCHAR(20),
+                    pred_home_win FLOAT,
+                    pred_draw FLOAT,
+                    pred_away_win FLOAT,
+                    actual_winner VARCHAR(20),
+                    correct BOOLEAN,
+                    created_at VARCHAR(30)
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log
+                    (match_id, model_name, model_version, pred_home_win, pred_draw,
+                     pred_away_win, actual_winner, correct, created_at)
+                VALUES
+                    (9, 'model', '1', 0.7, NULL, 0.3, 'HOME_TEAM', 1, '2024-01-01')
+                """
+            )
+        )
+
+    migrate_database(url)
+
+    with db.engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT actual_winner, correct FROM predictions_log WHERE match_id = 9")
+        ).one()
+    assert tuple(row) == ("HOME_TEAM", None)
+
+
 def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path) -> None:
     url = _url(tmp_path / "predictions.db")
     migrate_database(url)
