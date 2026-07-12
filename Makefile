@@ -50,7 +50,7 @@ run-api:
 	$(PYTHON) -m uvicorn api.main:app --reload
 
 run-dashboard:
-	$(PYTHON) -m streamlit run dashboard/app.py
+	$(PYTHON) -m streamlit run dashboard/app.py --server.address=127.0.0.1
 
 clean:
 	find . -type d -name "__pycache__" -exec rm -rf {} +

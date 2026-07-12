@@ -247,7 +247,7 @@ def overview_metric_cards(
     if scope.run_kind == "backtest":
         return [
             ("Evaluated stored rows (n)", int(metrics.get("sample_count") or 0)),
-            ("Scheduled retrospective rows", upcoming_count),
+            ("Unevaluated stored rows (n)", upcoming_count),
         ]
     return [
         ("Evaluated live predictions (n)", int(metrics.get("sample_count") or 0)),

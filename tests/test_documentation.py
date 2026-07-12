@@ -29,6 +29,9 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "At least 80 finished matches" in readme
     assert "all three outcome classes" in readme
     assert "no credentials or network access" in readme.lower()
+    assert "trainer writes only the versioned model bundle" in readme
+    assert "training command itself does not create them" in readme
+    assert "T --> R" not in readme
 
 
 def test_authenticated_preview_uses_the_prompted_mutation_key() -> None:
@@ -65,6 +68,14 @@ def test_documented_project_layout_paths_exist() -> None:
     assert all((ROOT / path).exists() for path in expected_paths)
 
 
+def test_generated_model_artifacts_and_migration_backups_are_ignored() -> None:
+    gitignore = (ROOT / ".gitignore").read_text().splitlines()
+
+    assert "models/*.joblib" in gitignore
+    assert "models/*.manifest.json" in gitignore
+    assert "*.pre-*.bak" in gitignore
+
+
 def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:
     expected_files = {
         "backfill.py",
@@ -85,6 +96,14 @@ def test_canonical_type_gate_includes_dashboard() -> None:
 
     type_recipe = makefile.split("type:\n", 1)[1].split("\n\n", 1)[0]
     assert "dashboard" in type_recipe
+
+
+def test_documented_local_dashboard_binds_only_to_loopback() -> None:
+    readme = (ROOT / "README.md").read_text()
+    makefile = (ROOT / "Makefile").read_text()
+
+    assert "loopback-only Streamlit URL" in readme
+    assert "streamlit run dashboard/app.py --server.address=127.0.0.1" in makefile
 
 
 def test_mypy_checks_each_ci_interpreter_without_a_fixed_python_target() -> None:

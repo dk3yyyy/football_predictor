@@ -309,7 +309,7 @@ def test_backtest_overview_cards_never_present_row_accuracy() -> None:
     )
 
     labels = [label for label, _value in cards]
-    assert labels == ["Evaluated stored rows (n)", "Scheduled retrospective rows"]
+    assert labels == ["Evaluated stored rows (n)", "Unevaluated stored rows (n)"]
     assert "Accuracy" not in labels
 
 

@@ -39,17 +39,17 @@ flowchart LR
     T --> B[Versioned model bundle]
     B --> P[Prediction service]
     P --> L[(Live prediction rows)]
-    T --> R[(Backtest rows)]
+    R[(Optional stored retrospective rows)] --> API
     D[Synthetic fixture generator] --> X[(Isolated demo database)]
     L --> API[FastAPI]
-    R --> API
+    R --> UI
     X --> API
     B --> UI[Streamlit evaluation]
     L --> UI
     X --> UI
 ```
 
-`run_kind` is the provenance boundary: `live`, `backtest`, `demo` and migration-only `legacy` rows are never combined in dashboard metrics. The versioned model bundle, not stored backtest rows or prediction-log naming conventions, is the authoritative frozen holdout artifact.
+`run_kind` is the storage and reporting provenance boundary: `live`, `backtest`, `demo` and migration-only `legacy` rows are never combined in dashboard metrics. The current trainer writes only the versioned model bundle; it does not create stored backtest rows. The schema retains `backtest` for separately generated retrospective records, but the bundle—not those rows or prediction-log naming conventions—is the authoritative frozen holdout artifact.
 
 ## Offline interface demo
 
@@ -60,7 +60,7 @@ make demo-data
 make run-dashboard
 ```
 
-Open the local Streamlit URL printed in the terminal. When the primary database has no prediction rows, the dashboard selects the isolated demo database and displays a persistent synthetic-data notice. Expect two scheduled fictional fixtures. Accuracy and calibration claims are suppressed in demo context.
+Open the loopback-only Streamlit URL printed in the terminal. When the primary database has no prediction rows, the dashboard selects the isolated demo database and displays a persistent synthetic-data notice. Expect two scheduled fictional fixtures. Accuracy and calibration claims are suppressed in demo context.
 
 To choose a different demo-only file:
 
@@ -109,7 +109,7 @@ The training artifact records model/schema versions, split boundaries and counts
 
 ### Backtesting is not live forecasting
 
-Backtesting evaluates a model on a historical window after fitting and calibration on earlier windows. It does not prove how a future live forecast will perform. Stored `run_kind=backtest` rows are kept separate for provenance, but the frozen bundle report is the authoritative holdout result.
+Backtesting evaluates a model on a historical window after fitting and calibration on earlier windows. It does not prove how a future live forecast will perform. If separate retrospective tooling stores `run_kind=backtest` rows, they remain isolated for provenance; the training command itself does not create them, and the frozen bundle report is the authoritative holdout result.
 
 No genuine numeric results are published in this README because the repository does not ship a real evaluated dataset or bundle. Every reported result depends on the exact sample size, class support and evaluation window; comparisons across different windows are not like-for-like.
 
