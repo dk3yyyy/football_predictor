@@ -422,6 +422,39 @@ def test_prediction_storage_rejects_omitted_artifact_without_mutating_rows(
     assert [tuple(row) for row in rows] == [(original_id, "artifact-a", "attempt-a", 0.5)]
 
 
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("artifact_id", "   "),
+        ("artifact_id", 7),
+        ("run_id", "\t"),
+        ("run_id", 7),
+        ("model_name", "   "),
+        ("model_name", 7),
+        ("model_version", "\n"),
+        ("model_version", 7),
+    ],
+)
+def test_prediction_storage_rejects_blank_or_non_string_identity_without_mutation(
+    tmp_path: Path, field: str, invalid: object
+) -> None:
+    url = _url(tmp_path / f"invalid-{field}-{type(invalid).__name__}.db")
+    migrate_database(url)
+    db = Database(url)
+    original_id = db.log_prediction(_prediction(artifact_id="artifact-a", run_id="attempt-a"))
+    invalid_prediction = _prediction(run_id="attempt-b", pred_home_win=0.9)
+    invalid_prediction[field] = invalid
+
+    with pytest.raises(ValueError, match=field):
+        db.log_prediction(invalid_prediction)
+
+    with db.engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT id, artifact_id, run_id, pred_home_win FROM predictions_log")
+        ).all()
+    assert [tuple(row) for row in rows] == [(original_id, "artifact-a", "attempt-a", 0.5)]
+
+
 def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -> None:
     url = _url(tmp_path / "evaluated.db")
     migrate_database(url)

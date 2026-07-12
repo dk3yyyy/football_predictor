@@ -406,7 +406,20 @@ class Database:
         missing = [field for field in required if record.get(field) in (None, "")]
         if missing:
             raise ValueError(f"prediction identity is missing required fields: {missing}")
-        if record["run_kind"] not in {"live", "backtest", "demo", "legacy"}:
+        string_identity_fields = ("model_name", "model_version", "run_id", "artifact_id")
+        invalid = [
+            field
+            for field in string_identity_fields
+            if not isinstance(record[field], str) or not record[field].strip()
+        ]
+        if invalid:
+            raise ValueError(f"prediction identity fields must be non-blank strings: {invalid}")
+        if not isinstance(record["run_kind"], str) or record["run_kind"] not in {
+            "live",
+            "backtest",
+            "demo",
+            "legacy",
+        }:
             raise ValueError("run_kind must be live, backtest, demo, or legacy")
         record.setdefault("created_at", datetime.now(timezone.utc).isoformat())
         if record["run_kind"] == "live":

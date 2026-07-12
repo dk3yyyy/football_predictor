@@ -56,6 +56,31 @@ class RecordingLogisticRegression(LogisticRegression):
         return super().fit(X, y, sample_weight=sample_weight)
 
 
+def _provenance_build_id(metadata: dict[str, object]) -> str:
+    build_keys = (
+        "schema_version",
+        "model_name",
+        "model_version",
+        "trainer_version",
+        "training_cutoff",
+        "code_revision",
+        "source_tree_hash",
+        "feature_names",
+        "outcome_feature_names",
+        "estimator_parameters",
+        "data_coverage",
+        "frozen_manifest_hash",
+        "seed",
+    )
+    return hashlib.sha256(
+        json.dumps(
+            {key: metadata[key] for key in build_keys},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
 def _valid_provenance() -> dict[str, object]:
     outcome_features = MODEL_FEATURES + [
         "predicted_home_goals",
@@ -87,27 +112,7 @@ def _valid_provenance() -> dict[str, object]:
         "frozen_manifest_hash": "c" * 64,
         "seed": 42,
     }
-    build_keys = (
-        "schema_version",
-        "model_name",
-        "model_version",
-        "trainer_version",
-        "code_revision",
-        "source_tree_hash",
-        "feature_names",
-        "outcome_feature_names",
-        "estimator_parameters",
-        "data_coverage",
-        "frozen_manifest_hash",
-        "seed",
-    )
-    metadata["build_id"] = hashlib.sha256(
-        json.dumps(
-            {key: metadata[key] for key in build_keys},
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    metadata["build_id"] = _provenance_build_id(metadata)
     return metadata
 
 
@@ -680,6 +685,67 @@ def test_model_bundle_load_rejects_build_id_not_bound_to_manifest(tmp_path: Path
     save_model_bundle(bundle, artifact)
 
     with pytest.raises(ValueError, match="build_id"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_load_rejects_checksum_valid_training_cutoff_drift(
+    tmp_path: Path,
+) -> None:
+    metadata = _valid_provenance()
+    metadata["training_cutoff"] = "2024-01-30T00:00:00+00:00"
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / "cutoff-drift.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="build_id"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_load_rejects_training_cutoff_boundary_mismatch(tmp_path: Path) -> None:
+    metadata = _valid_provenance()
+    metadata["split_boundaries"] = {"train_end": "2024-01-30T00:00:00+00:00"}
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / "cutoff-boundary-mismatch.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="training_cutoff"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_load_rejects_training_cutoff_outside_data_coverage(
+    tmp_path: Path,
+) -> None:
+    metadata = _valid_provenance()
+    coverage = cast(dict[str, object], metadata["data_coverage"])
+    coverage["start"] = "2024-02-01T00:00:00+00:00"
+    coverage["end"] = "2024-02-29T00:00:00+00:00"
+    metadata["build_id"] = _provenance_build_id(metadata)
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / "cutoff-outside-coverage.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="training_cutoff"):
         load_model_bundle(artifact)
 
 

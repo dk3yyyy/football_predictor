@@ -60,6 +60,7 @@ BUILD_MANIFEST_FIELDS = (
     "model_name",
     "model_version",
     "trainer_version",
+    "training_cutoff",
     "code_revision",
     "source_tree_hash",
     "feature_names",
@@ -604,7 +605,7 @@ def _validate_estimator_parameters(value: object) -> None:
             raise ValueError("model bundle provenance estimator_parameters must be ordered")
 
 
-def _validate_data_coverage(value: object) -> None:
+def _validate_data_coverage(value: object) -> tuple[datetime, datetime]:
     expected_fields = {"sources", "competitions", "seasons", "start", "end"}
     if not isinstance(value, dict) or set(value) != expected_fields:
         raise ValueError("model bundle provenance data_coverage is malformed")
@@ -616,6 +617,7 @@ def _validate_data_coverage(value: object) -> None:
     end = _parse_utc_provenance_timestamp(value["end"], "data_coverage.end")
     if start > end:
         raise ValueError("model bundle provenance data_coverage range is malformed")
+    return start, end
 
 
 def _provenance_build_id(metadata: dict[str, Any]) -> str:
@@ -640,7 +642,9 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     for field in ("build_id", "source_tree_hash", "frozen_manifest_hash"):
         if re.fullmatch(r"[0-9a-f]{64}", str(metadata[field])) is None:
             raise ValueError(f"model bundle provenance field {field} is malformed")
-    _parse_utc_provenance_timestamp(metadata["training_cutoff"], "training_cutoff")
+    training_cutoff = _parse_utc_provenance_timestamp(
+        metadata["training_cutoff"], "training_cutoff"
+    )
     feature_names = _validate_string_list(metadata["feature_names"], "feature_names")
     outcome_feature_names = _validate_string_list(
         metadata["outcome_feature_names"], "outcome_feature_names"
@@ -653,7 +657,20 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     if not isinstance(metadata["seed"], int) or isinstance(metadata["seed"], bool):
         raise ValueError("model bundle provenance field seed is malformed")
     _validate_estimator_parameters(metadata["estimator_parameters"])
-    _validate_data_coverage(metadata["data_coverage"])
+    coverage_start, coverage_end = _validate_data_coverage(metadata["data_coverage"])
+    if not coverage_start <= training_cutoff <= coverage_end:
+        raise ValueError("model bundle provenance training_cutoff is outside data_coverage")
+    split_boundaries = metadata.get("split_boundaries")
+    if split_boundaries is not None:
+        if not isinstance(split_boundaries, dict) or "train_end" not in split_boundaries:
+            raise ValueError("model bundle provenance split_boundaries is malformed")
+        train_end = _parse_utc_provenance_timestamp(
+            split_boundaries["train_end"], "split_boundaries.train_end"
+        )
+        if training_cutoff != train_end:
+            raise ValueError(
+                "model bundle provenance training_cutoff does not match split_boundaries.train_end"
+            )
     if metadata["build_id"] != _provenance_build_id(metadata):
         raise ValueError("model bundle provenance build_id does not match its manifest")
 
@@ -860,11 +877,13 @@ def train_outcome_model(
         ],
     }
     data_coverage = _data_coverage(frame)
+    training_cutoff = split.train["utc_date"].max().isoformat()
     build_manifest = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
         "model_version": evaluation_version,
         "trainer_version": MODEL_VERSION,
+        "training_cutoff": training_cutoff,
         "code_revision": code_revision,
         "source_tree_hash": source_tree_hash,
         "feature_names": MODEL_FEATURES,
@@ -885,7 +904,7 @@ def train_outcome_model(
         "code_revision": code_revision,
         "source_tree_hash": source_tree_hash,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "training_cutoff": split.train["utc_date"].max().isoformat(),
+        "training_cutoff": training_cutoff,
         "feature_names": MODEL_FEATURES,
         "feature_dtypes": {name: str(split.train[name].dtype) for name in MODEL_FEATURES},
         "outcome_feature_names": outcome_features,
