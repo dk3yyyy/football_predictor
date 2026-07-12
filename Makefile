@@ -3,6 +3,7 @@
 UV ?= uv
 UV_RUN = $(UV) run --locked --extra dev
 PYTHON = .venv/bin/python
+TRACKED_PYTHON = $(shell git ls-files '*.py')
 
 install:
 	$(UV) sync --locked --extra dev
@@ -20,13 +21,13 @@ demo-data:
 	$(UV_RUN) python -m db.demo_data
 
 lint:
-	$(UV_RUN) ruff check .
+	$(UV_RUN) ruff check $(TRACKED_PYTHON)
 
 format:
-	$(UV_RUN) ruff format .
+	$(UV_RUN) ruff format $(TRACKED_PYTHON)
 
 format-check:
-	$(UV_RUN) ruff format --check .
+	$(UV_RUN) ruff format --check $(TRACKED_PYTHON)
 
 type:
 	$(UV_RUN) mypy config db features models api dashboard scheduler.py
@@ -35,7 +36,7 @@ test:
 	$(UV_RUN) pytest -q
 
 coverage:
-	$(UV_RUN) pytest --cov=config --cov=db --cov=features --cov=models --cov=scrapers --cov-report=term-missing
+	$(UV_RUN) pytest --cov=config --cov=db --cov=features --cov=models --cov=scrapers --cov=api --cov=dashboard --cov=scheduler --cov=migrations --cov-report=term-missing --cov-fail-under=69
 
 pip-check:
 	$(UV) pip check --python $(PYTHON)

@@ -179,6 +179,14 @@ def test_frozen_split_requires_explicit_evaluation_rotation(tmp_path: Path) -> N
             _timeline(36), contract_path=contract_path, evaluation_version="evaluation-v2"
         )
 
+    with pytest.raises(ValueError, match="new evaluation version"):
+        freeze_chronological_split(
+            _timeline(36),
+            contract_path=contract_path,
+            evaluation_version="evaluation-v1",
+            allow_new_evaluation=True,
+        )
+
     rotated = freeze_chronological_split(
         _timeline(36),
         contract_path=contract_path,
@@ -187,6 +195,18 @@ def test_frozen_split_requires_explicit_evaluation_rotation(tmp_path: Path) -> N
     )
 
     assert rotated.test["row_key"].iloc[-1] == "test:35"
+
+
+@pytest.mark.parametrize("evaluation_version", ["", "bad version!", "v" * 21])
+def test_frozen_split_rejects_evaluation_versions_that_cannot_be_persisted(
+    tmp_path: Path, evaluation_version: str
+) -> None:
+    with pytest.raises(ValueError, match="persistable model identity"):
+        freeze_chronological_split(
+            _timeline(),
+            contract_path=tmp_path / "holdout.json",
+            evaluation_version=evaluation_version,
+        )
 
 
 def test_goal_oof_predictions_record_strict_temporal_provenance() -> None:
@@ -355,6 +375,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
     first = train_module.train_outcome_model(
         artifact_path=first_artifact,
         holdout_contract_path=first_contract,
+        evaluation_version="evaluation-v1",
         pipeline=TrainingPipeline(),
     )
 
@@ -382,6 +403,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
     second = train_module.train_outcome_model(
         artifact_path=second_artifact,
         holdout_contract_path=tmp_path / "second.holdout.json",
+        evaluation_version="evaluation-v2",
         pipeline=TrainingPipeline(),
     )
     assert second is not None
@@ -396,6 +418,9 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
     assert second.metadata["holdout_row_key_hash"] == first.metadata["holdout_row_key_hash"]
     assert second.metadata["holdout_content_hash"] == first.metadata["holdout_content_hash"]
     assert second.metadata["metrics"] == first.metadata["metrics"]
+    assert first.metadata["model_version"] == "evaluation-v1"
+    assert second.metadata["model_version"] == "evaluation-v2"
+    assert first_predictions[0]["run_id"] != second_predictions[0]["run_id"]
 
 
 def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:

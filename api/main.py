@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from api.validation import GenerationParameters, MetricsParameters, UpcomingPredictionParameters
-from db.database import Database
+from db.database import LIVE_PREDICTION_CHRONOLOGY_SQL, Database
 from db.demo_data import demo_notice
 from db.migrations import HEAD_REVISION
 from models.predict import get_predictions
@@ -167,11 +167,12 @@ def create_app(
     def upcoming_predictions(
         parameters: Annotated[UpcomingPredictionParameters, Query()],
     ) -> dict[str, object]:
-        query = """
+        query = f"""
             SELECT * FROM predictions_log
             WHERE actual_winner IS NULL
               AND match_date >= :today
               AND run_kind = :run_kind
+              AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
         """
         params: dict[str, object] = {
             "today": datetime.now(timezone.utc).isoformat(),

@@ -18,7 +18,8 @@ We use SQLAlchemy Core (not ORM) for lean, fast inserts.
 
 import json
 import logging
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import (
@@ -42,6 +43,62 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from config.settings import DATABASE_URL
 
 logger = logging.getLogger(__name__)
+
+LIVE_PREDICTION_CHRONOLOGY_SQL = """(
+    run_kind <> 'live' OR (
+        created_at IS NOT NULL
+        AND match_date IS NOT NULL
+        AND datetime(created_at) IS NOT NULL
+        AND datetime(match_date) IS NOT NULL
+        AND (substr(created_at, -1) = 'Z' OR substr(created_at, -6) = '+00:00')
+        AND (substr(match_date, -1) = 'Z' OR substr(match_date, -6) = '+00:00')
+        AND julianday(created_at) < julianday(match_date)
+    )
+)"""
+VALID_MATCH_OUTCOMES = {"HOME_TEAM", "DRAW", "AWAY_TEAM"}
+
+
+def _utc_timestamp(value: object) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise ValueError
+    return parsed
+
+
+def _derive_correctness(record: dict) -> None:
+    actual_winner = record.get("actual_winner")
+    if actual_winner is None:
+        if record.get("correct") is not None:
+            raise ValueError("correct cannot be supplied without actual_winner")
+        record["correct"] = None
+        return
+    if actual_winner not in VALID_MATCH_OUTCOMES:
+        raise ValueError("actual_winner must be HOME_TEAM, DRAW, or AWAY_TEAM")
+    probability_fields = ("pred_home_win", "pred_draw", "pred_away_win")
+    raw_probabilities = [record.get(field) for field in probability_fields]
+    if any(value is None for value in raw_probabilities):
+        record["correct"] = None
+        return
+    try:
+        probabilities = [float(value) for value in raw_probabilities if value is not None]
+    except (TypeError, ValueError):
+        record["correct"] = None
+        return
+    if not all(math.isfinite(value) for value in probabilities):
+        record["correct"] = None
+        return
+    maximum = max(probabilities)
+    winners = [
+        outcome
+        for outcome, probability in zip(
+            ("HOME_TEAM", "DRAW", "AWAY_TEAM"), probabilities, strict=True
+        )
+        if probability == maximum
+    ]
+    record["correct"] = len(winners) == 1 and actual_winner == winners[0]
+
 
 metadata = MetaData()
 
@@ -334,9 +391,24 @@ class Database:
             raise ValueError(f"prediction identity is missing required fields: {missing}")
         if record["run_kind"] not in {"live", "backtest", "demo", "legacy"}:
             raise ValueError("run_kind must be live, backtest, demo, or legacy")
+        record.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+        if record["run_kind"] == "live":
+            try:
+                created_at = _utc_timestamp(record.get("created_at"))
+                match_date = _utc_timestamp(record.get("match_date"))
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "live prediction created_at and match_date must be valid UTC timestamps "
+                    "with created_at strictly before kickoff"
+                ) from None
+            if created_at >= match_date:
+                raise ValueError(
+                    "live prediction created_at and match_date must be valid UTC timestamps "
+                    "with created_at strictly before kickoff"
+                )
+        _derive_correctness(record)
         if isinstance(record.get("features_json"), dict):
             record["features_json"] = json.dumps(record["features_json"])
-        record.setdefault("created_at", datetime.now(timezone.utc).isoformat())
         return self._filter_cols(predictions_log, record)
 
     def log_prediction(self, record: dict) -> int:
@@ -495,7 +567,7 @@ class Database:
         """Rolling accuracy stats for one explicit model version and run kind."""
         with self.engine.connect() as conn:
             row = conn.execute(
-                text("""
+                text(f"""
                 SELECT
                     COUNT(*)                          AS total,
                     SUM(CASE WHEN correct THEN 1 ELSE 0 END) AS correct,
@@ -504,6 +576,7 @@ class Database:
                 WHERE model_name = :m
                   AND model_version = :model_version
                   AND run_kind = :run_kind
+                  AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
                   AND actual_winner IS NOT NULL
                   AND correct IS NOT NULL
             """),

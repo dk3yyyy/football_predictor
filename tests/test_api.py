@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from api.main import create_app
 from db.database import Database
@@ -315,6 +316,7 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
         "actual_winner": "HOME_TEAM",
+        "created_at": "2025-12-31T00:00:00+00:00",
     }
     db.log_prediction({**base, "match_id": 1, "run_kind": "live", "correct": True})
     db.log_prediction({**base, "match_id": 2, "run_kind": "backtest", "correct": False})
@@ -347,3 +349,50 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
         ).status_code
         == 422
     )
+
+
+def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -> None:
+    db = _database(tmp_path)
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log (
+                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
+                ) VALUES (
+                    99, '2026-01-01T15:00:00+00:00', 'model', '1', 'live',
+                    'post-kickoff', 0.6, 0.2, 0.2, 'HOME_TEAM', 1,
+                    '2026-01-01T15:00:00+00:00'
+                )
+                """
+            )
+        )
+
+    response = _client(db).get("/metrics", params={"model_name": "model", "model_version": "1"})
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "No evaluated predictions yet."
+
+
+def test_api_upcoming_excludes_historical_invalid_live_rows(tmp_path: Path) -> None:
+    db = _database(tmp_path)
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log (
+                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    pred_home_win, pred_draw, pred_away_win, created_at
+                ) VALUES (
+                    100, '2099-01-01T15:00:00+00:00', 'model', '1', 'live',
+                    'invalid-created-at', 0.6, 0.2, 0.2, 'not-a-date'
+                )
+                """
+            )
+        )
+
+    response = _client(db).get("/predictions/upcoming")
+
+    assert response.status_code == 200
+    assert response.json()["predictions"] == []

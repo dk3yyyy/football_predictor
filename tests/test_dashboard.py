@@ -17,6 +17,7 @@ from dashboard.helpers import (
     evaluation_status,
     format_expected_goals,
     format_utc,
+    list_prediction_scopes,
     load_prediction_metrics,
     load_prediction_rows,
     overview_metric_cards,
@@ -196,6 +197,22 @@ def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Pa
         limit=None,
     )
     assert evaluated["match_id"].tolist() == [1]
+
+
+def test_dashboard_excludes_historical_post_kickoff_live_rows(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "post-kickoff.db")
+    _insert(
+        engine,
+        actual_winner="HOME_TEAM",
+        correct=True,
+        created_at="2026-08-01T15:00:00+00:00",
+    )
+
+    scope = PredictionScope("live", "temporal-stacked-xgboost", "3.0.0")
+
+    assert load_prediction_rows(engine, scope, evaluated=True, limit=None).empty
+    assert load_prediction_metrics(engine, scope)["sample_count"] == 0
+    assert scope not in list_prediction_scopes(engine)
 
 
 def test_empty_scope_metrics_are_explicitly_unavailable(tmp_path: Path) -> None:

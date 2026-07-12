@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import platform
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -255,17 +256,34 @@ def freeze_chronological_split(
     calibration_fraction: float = 0.15,
 ) -> TemporalSplit:
     """Create or reuse an explicit split manifest, failing closed on evaluation drift."""
-    if not evaluation_version.strip():
-        raise ValueError("evaluation version must be non-empty")
+    if (
+        not evaluation_version.strip()
+        or len(evaluation_version) > 20
+        or re.fullmatch(r"[A-Za-z0-9_.-]+", evaluation_version) is None
+    ):
+        raise ValueError(
+            "evaluation version must be a persistable model identity of 1-20 letters, "
+            "numbers, dots, underscores, or hyphens"
+        )
     destination = Path(contract_path)
-    if destination.exists() and not allow_new_evaluation:
+    if destination.exists():
         contract = json.loads(destination.read_text())
-        if contract.get("evaluation_version") != evaluation_version:
+        existing_version = contract.get("evaluation_version")
+        if not isinstance(existing_version, str) or not existing_version:
+            raise ValueError("frozen holdout contract has no valid evaluation version")
+        if allow_new_evaluation:
+            if existing_version == evaluation_version:
+                raise ValueError(
+                    "holdout rotation requires a new evaluation version so persisted model "
+                    "identity cannot be reused"
+                )
+        elif existing_version != evaluation_version:
             raise ValueError(
                 "frozen holdout evaluation version differs; pass allow_new_evaluation=True "
                 "only for an intentional model/evaluation rotation"
             )
-        return _split_from_contract(frame, contract)
+        else:
+            return _split_from_contract(frame, contract)
 
     split = chronological_split(
         frame,
@@ -566,7 +584,8 @@ def train_outcome_model(
     metadata: dict[str, Any] = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
-        "model_version": MODEL_VERSION,
+        "model_version": evaluation_version,
+        "trainer_version": MODEL_VERSION,
         "evaluation_version": evaluation_version,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "training_cutoff": split.train["utc_date"].max().isoformat(),

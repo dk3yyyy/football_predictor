@@ -343,6 +343,82 @@ def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize(
+    ("created_at", "match_date"),
+    [
+        ("2026-08-15T15:00:00+00:00", "2026-08-15T15:00:00+00:00"),
+        ("2026-08-15T15:00:01+00:00", "2026-08-15T15:00:00+00:00"),
+        ("not-a-date", "2026-08-15T15:00:00+00:00"),
+        ("2026-08-15T14:00:00", "2026-08-15T15:00:00+00:00"),
+        ("2026-08-15T14:00:00+01:00", "2026-08-15T15:00:00+00:00"),
+    ],
+)
+def test_live_prediction_storage_rejects_invalid_or_post_kickoff_chronology(
+    tmp_path: Path, created_at: str, match_date: str
+) -> None:
+    url = _url(tmp_path / "invalid-live-chronology.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(ValueError, match="live prediction.*UTC.*before kickoff"):
+        db.log_prediction(_prediction(created_at=created_at, match_date=match_date))
+    db.engine.dispose()
+
+
+def test_prediction_storage_derives_correctness_instead_of_trusting_caller(tmp_path: Path) -> None:
+    url = _url(tmp_path / "derived-correctness.db")
+    migrate_database(url)
+    db = Database(url)
+
+    prediction_id = db.log_prediction(
+        _prediction(
+            actual_winner="HOME_TEAM",
+            correct=False,
+            created_at="2026-08-01T00:00:00+00:00",
+        )
+    )
+
+    with db.engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT actual_winner, correct FROM predictions_log WHERE id = :id"),
+            {"id": prediction_id},
+        ).one()
+    assert tuple(row) == ("HOME_TEAM", True)
+
+
+def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> None:
+    url = _url(tmp_path / "historical-invalid-live.db")
+    migrate_database(url)
+    db = Database(url)
+    db.log_prediction(
+        _prediction(
+            actual_winner="HOME_TEAM",
+            created_at="2026-08-01T00:00:00+00:00",
+        )
+    )
+    with db.engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log (
+                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
+                ) VALUES (
+                    202, '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
+                    '3.0.0', 'live', 'invalid-history', 0.5, 0.3, 0.2,
+                    'HOME_TEAM', 1, '2026-08-15T15:00:00+00:00'
+                )
+                """
+            )
+        )
+
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
+        "total": 1,
+        "correct": 1,
+        "accuracy_pct": 100.0,
+    }
+
+
 def test_prediction_batch_rolls_back_when_any_write_fails(tmp_path: Path) -> None:
     url = _url(tmp_path / "prediction-transaction.db")
     migrate_database(url)
@@ -382,8 +458,8 @@ def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:
     )
 
     assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", run_kind="live") == {
-        "total": 1,
-        "correct": 1,
+        "total": 2,
+        "correct": 2,
         "accuracy_pct": 100.0,
     }
 

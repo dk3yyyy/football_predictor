@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import tomllib
 from importlib import resources
 from pathlib import Path
+
+from db.migrations import migrate_database
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,11 +109,45 @@ def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:
     assert all((ROOT / path).is_file() for path in expected_files)
 
 
+def test_documented_training_module_executes_safely_against_an_empty_database(
+    tmp_path: Path,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'empty-training.db'}"
+    migrate_database(database_url)
+    environment = {**os.environ, "DATABASE_URL": database_url}
+
+    result = subprocess.run(
+        [sys.executable, "-m", "models.train"],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "At least 80 finished matches are required" in result.stderr
+
+
 def test_canonical_type_gate_includes_dashboard() -> None:
     makefile = (ROOT / "Makefile").read_text()
 
     type_recipe = makefile.split("type:\n", 1)[1].split("\n\n", 1)[0]
     assert "dashboard" in type_recipe
+
+
+def test_canonical_coverage_and_quality_gates_cover_central_tracked_surfaces() -> None:
+    makefile = (ROOT / "Makefile").read_text()
+    coverage_recipe = makefile.split("coverage:\n", 1)[1].split("\n\n", 1)[0]
+    lint_recipe = makefile.split("lint:\n", 1)[1].split("\n\n", 1)[0]
+    format_recipe = makefile.split("format-check:\n", 1)[1].split("\n\n", 1)[0]
+
+    for target in ("api", "dashboard", "scheduler", "models"):
+        assert f"--cov={target}" in coverage_recipe
+    assert "--cov-fail-under=69" in coverage_recipe
+    assert "git ls-files '*.py'" in makefile
+    assert "$(TRACKED_PYTHON)" in lint_recipe
+    assert "$(TRACKED_PYTHON)" in format_recipe
 
 
 def test_documented_local_dashboard_binds_only_to_loopback() -> None:

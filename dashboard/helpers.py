@@ -7,6 +7,8 @@ import pandas as pd
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from db.database import LIVE_PREDICTION_CHRONOLOGY_SQL
+
 VALID_RUN_KINDS = ("live", "backtest", "demo")
 OUTCOME_LABELS = {
     "HOME_TEAM": "Home",
@@ -84,10 +86,11 @@ def resolve_dashboard_database_url(
 def list_prediction_scopes(engine: Engine) -> list[PredictionScope]:
     """Return stored, public dashboard scopes without combining their metrics."""
     query = text(
-        """
+        f"""
         SELECT run_kind, model_name, model_version, MAX(COALESCE(created_at, '')) AS latest
         FROM predictions_log
         WHERE run_kind IN ('live', 'backtest', 'demo')
+          AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
         GROUP BY run_kind, model_name, model_version
         ORDER BY CASE run_kind WHEN 'live' THEN 0 WHEN 'backtest' THEN 1 ELSE 2 END,
                  latest DESC, model_name, model_version
@@ -138,6 +141,7 @@ def load_prediction_rows(
             WHERE run_kind = :run_kind
               AND model_name = :model_name
               AND model_version = :model_version
+              AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
         ), selected AS (
             SELECT * FROM ranked
             WHERE row_number = 1

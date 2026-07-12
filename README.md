@@ -103,7 +103,7 @@ uv run --locked python seed_accuracy.py
 
 Inspect the backfill logs and database coverage before training; `backfill.py` catches per-source failures and partial collection is possible. At least 80 finished matches are required; training otherwise exits unsuccessfully without creating a bundle. The chronological calibration window must contain all three outcome classes. Other data-shape or split failures also stop training rather than producing a misleading artifact.
 
-`models.train` freezes the first evaluation split in `models/model_bundle.holdout.json`, then writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` after successful training. The holdout contract records explicit train, calibration and test row-key manifests, chronological boundaries, and content hashes. Later rows after the frozen test window do not silently move the evaluation set; missing, changed or newly inserted historical rows fail closed. Creating a different holdout requires an intentional new evaluation version and `allow_new_evaluation=True` through the training API. `seed_accuracy.py` requires the bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
+`models.train` freezes the first evaluation split in `models/model_bundle.holdout.json`, then writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` after successful training. The holdout contract records explicit train, calibration and test row-key manifests, chronological boundaries, and content hashes. Later rows after the frozen test window do not silently move the evaluation set; missing, changed or newly inserted historical rows fail closed. Creating a different holdout requires an intentional new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version, so a rotated evaluation cannot share live prediction identity with the previous artifact; the trainer software version is recorded separately. `seed_accuracy.py` requires the bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
 
 The training artifact records model/schema/evaluation versions, split boundaries and counts, holdout row-key and content hashes, label order, scores, baselines, calibration method and limitations. The current trainer does not bind source, competition and season coverage into bundle metadata, so the dashboard reports `Coverage metadata unavailable` rather than inferring it.
 
@@ -130,7 +130,7 @@ Interpret model metrics beside their baselines, sample size, class support and e
 
 ## Live forecasting
 
-Live generation is a separate workflow. It requires a successfully trained model bundle plus scheduled fixtures and earlier finished matches in the configured database. It always writes or previews `run_kind=live`; it does not recreate the frozen backtest.
+Live generation is a separate workflow. It requires a successfully trained model bundle plus scheduled fixtures and earlier finished matches in the configured database. It always writes or previews `run_kind=live`; it does not recreate the frozen backtest. Persisted live rows require valid UTC creation and kickoff timestamps with creation strictly before kickoff. Storage derives correctness from recorded probabilities and the actual outcome, while API and dashboard reporting exclude older invalid live rows that bypassed this contract.
 
 Set `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY` in the untracked `.env` file. Start the API in one terminal, then use authenticated preview mode from another terminal; preview runs inference without writing prediction rows:
 
@@ -201,7 +201,7 @@ make security
 make check
 ```
 
-`make check` verifies the lockfile, Ruff lint/format, mypy, coverage tests, installed-package consistency, dependency advisories and tracked-file secret scanning. `make security` and therefore `make check` may need network access for current advisory data. GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14.
+`make check` verifies the lockfile, Ruff lint/format over every tracked Python file, mypy, coverage across the API, dashboard, scheduler, migrations, model training/serving and supporting packages with a 69% minimum, installed-package consistency, dependency advisories and tracked-file secret scanning. `make security` and therefore `make check` may need network access for current advisory data. GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14.
 
 Focused dashboard and documentation contracts:
 
