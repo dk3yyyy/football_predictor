@@ -318,11 +318,32 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
     }
     db.log_prediction({**base, "match_id": 1, "run_kind": "live", "correct": True})
     db.log_prediction({**base, "match_id": 2, "run_kind": "backtest", "correct": False})
+    db.log_prediction(
+        {
+            **base,
+            "match_id": 3,
+            "model_version": "2",
+            "run_kind": "live",
+            "correct": False,
+        }
+    )
 
     client = _client(db)
-    response = client.get("/metrics", params={"model_name": "model"})
+    response = client.get("/metrics", params={"model_name": "model", "model_version": "1"})
 
     assert response.json()["total_evaluations"] == 1
     assert response.json()["accuracy_pct"] == 100.0
-    assert client.get("/metrics", params={"model_name": "bad model!"}).status_code == 422
-    assert client.get("/metrics", params={"limit": 10}).status_code == 422
+    assert response.json()["model_version"] == "1"
+    assert client.get("/metrics", params={"model_name": "model"}).status_code == 422
+    assert (
+        client.get(
+            "/metrics", params={"model_name": "bad model!", "model_version": "1"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/metrics", params={"model_name": "model", "model_version": "1", "limit": 10}
+        ).status_code
+        == 422
+    )

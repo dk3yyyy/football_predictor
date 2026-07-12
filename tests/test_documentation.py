@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,8 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "uv run --locked python backfill.py" in readme
     assert "uv run --locked python -m models.train" in readme
     assert "uv run --locked python seed_accuracy.py" in readme
+    assert "model_version=3.0.0" in readme
+    assert "requires an explicit `model_version`" in readme
     assert "At least 80 finished matches" in readme
     assert "all three outcome classes" in readme
     assert "no credentials or network access" in readme.lower()
@@ -82,6 +85,13 @@ def test_canonical_type_gate_includes_dashboard() -> None:
 
     type_recipe = makefile.split("type:\n", 1)[1].split("\n\n", 1)[0]
     assert "dashboard" in type_recipe
+
+
+def test_mypy_checks_each_ci_interpreter_without_a_fixed_python_target() -> None:
+    with (ROOT / "pyproject.toml").open("rb") as pyproject_file:
+        mypy_config = tomllib.load(pyproject_file)["tool"]["mypy"]
+
+    assert "python_version" not in mypy_config
 
 
 def test_public_copy_avoids_unsupported_product_claims() -> None:

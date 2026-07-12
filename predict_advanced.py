@@ -7,7 +7,7 @@ def predict_custom_batch(matches_list: list[tuple[str, str]]) -> list[dict]:
     requested = {(home.casefold(), away.casefold()) for home, away in matches_list}
     return [
         prediction
-        for prediction in get_predictions()
+        for prediction in get_predictions(persist=False)
         if (
             str(prediction["home_team"]).casefold(),
             str(prediction["away_team"]).casefold(),

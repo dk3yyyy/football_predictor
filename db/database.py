@@ -489,8 +489,10 @@ class Database:
             ).fetchall()
         return [dict(r._mapping) for r in rows]
 
-    def get_prediction_accuracy(self, model_name: str, run_kind: str = "live") -> dict:
-        """Rolling accuracy stats for a model."""
+    def get_prediction_accuracy(
+        self, model_name: str, model_version: str, run_kind: str = "live"
+    ) -> dict:
+        """Rolling accuracy stats for one explicit model version and run kind."""
         with self.engine.connect() as conn:
             row = conn.execute(
                 text("""
@@ -500,11 +502,12 @@ class Database:
                     ROUND(AVG(CASE WHEN correct THEN 1.0 ELSE 0.0 END) * 100, 2) AS accuracy_pct
                 FROM predictions_log
                 WHERE model_name = :m
+                  AND model_version = :model_version
                   AND run_kind = :run_kind
                   AND actual_winner IS NOT NULL
                   AND correct IS NOT NULL
             """),
-                {"m": model_name, "run_kind": run_kind},
+                {"m": model_name, "model_version": model_version, "run_kind": run_kind},
             ).fetchone()
         return dict(row._mapping) if row else {}
 

@@ -253,23 +253,27 @@ def create_app(
         if parameters.run_kind == "demo":
             return {
                 "model_name": parameters.model_name,
+                "model_version": parameters.model_version,
                 "run_kind": parameters.run_kind,
                 "message": "Synthetic demo rows are not performance evidence.",
                 **demo_notice(),
             }
         accuracy = app.state.database.get_prediction_accuracy(
             parameters.model_name,
+            parameters.model_version,
             run_kind=parameters.run_kind,
         )
         if not accuracy or not accuracy.get("total"):
             payload: dict[str, object] = {
                 "model_name": parameters.model_name,
+                "model_version": parameters.model_version,
                 "run_kind": parameters.run_kind,
                 "message": "No evaluated predictions yet.",
             }
         else:
             payload = {
                 "model_name": parameters.model_name,
+                "model_version": parameters.model_version,
                 "run_kind": parameters.run_kind,
                 "total_evaluations": accuracy["total"],
                 "correct_predictions": accuracy["correct"],

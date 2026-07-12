@@ -20,6 +20,7 @@ from config.settings import (
 
 LEAGUE_KEY_MAX_LENGTH = 50
 MODEL_NAME_MAX_LENGTH = 80
+MODEL_VERSION_MAX_LENGTH = 20
 LEAGUE_KEY_PATTERN = r"^[a-z0-9_]+$"
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
 
@@ -50,6 +51,14 @@ ModelName = Annotated[
     Query(
         min_length=1,
         max_length=MODEL_NAME_MAX_LENGTH,
+        pattern=MODEL_NAME_PATTERN,
+    ),
+]
+ModelVersion = Annotated[
+    str,
+    Query(
+        min_length=1,
+        max_length=MODEL_VERSION_MAX_LENGTH,
         pattern=MODEL_NAME_PATTERN,
     ),
 ]
@@ -106,6 +115,7 @@ class MetricsParameters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_name: ModelName = "temporal-stacked-xgboost"
+    model_version: ModelVersion
     run_kind: EvaluationRunKind = "live"
 
 
@@ -136,6 +146,7 @@ __all__ = [
     "LeagueKey",
     "MetricsParameters",
     "ModelName",
+    "ModelVersion",
     "PersistedRunKind",
     "PublicPredictionRunKind",
     "UpcomingPredictionParameters",

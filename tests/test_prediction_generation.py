@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
+import predict_advanced
+import predict_real
 from db.database import Database
 from db.migrations import migrate_database
 from models.predict import get_predictions
@@ -114,3 +116,39 @@ def test_preview_generation_returns_predictions_without_writing(tmp_path: Path) 
     assert len(predictions) == 1
     with database.engine.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
+
+
+def test_batch_compatibility_entrypoint_filters_a_read_only_preview(monkeypatch) -> None:
+    calls: list[dict[str, bool]] = []
+
+    def fake_predictions(**kwargs):
+        calls.append(kwargs)
+        return [
+            {"home_team": "Requested Home", "away_team": "Requested Away"},
+            {"home_team": "Other Home", "away_team": "Other Away"},
+        ]
+
+    monkeypatch.setattr(predict_advanced, "get_predictions", fake_predictions)
+
+    result = predict_advanced.predict_custom_batch([("requested home", "requested away")])
+
+    assert result == [{"home_team": "Requested Home", "away_team": "Requested Away"}]
+    assert calls == [{"persist": False}]
+
+
+def test_single_match_compatibility_entrypoint_searches_a_read_only_preview(monkeypatch) -> None:
+    calls: list[dict[str, bool]] = []
+
+    def fake_predictions(**kwargs):
+        calls.append(kwargs)
+        return [
+            {"home_team": "Requested Home", "away_team": "Requested Away"},
+            {"home_team": "Other Home", "away_team": "Other Away"},
+        ]
+
+    monkeypatch.setattr(predict_real, "get_predictions", fake_predictions)
+
+    result = predict_real.predict_real_match("requested", "away")
+
+    assert result == {"home_team": "Requested Home", "away_team": "Requested Away"}
+    assert calls == [{"persist": False}]

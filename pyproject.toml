@@ -41,7 +41,6 @@ include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashb
 exclude = ["tests*", "*.tests"]
 
 [tool.mypy]
-python_version = "3.11"
 ignore_missing_imports = true
 no_implicit_optional = false
 check_untyped_defs = true

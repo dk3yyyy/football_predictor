@@ -372,8 +372,16 @@ def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:
         _prediction(match_id=103, run_kind="demo", actual_winner="HOME_TEAM", correct=False)
     )
     db.log_prediction(_prediction(match_id=104, actual_winner="HOME_TEAM", correct=None))
+    db.log_prediction(
+        _prediction(
+            match_id=105,
+            model_version="2.0.0",
+            actual_winner="HOME_TEAM",
+            correct=False,
+        )
+    )
 
-    assert db.get_prediction_accuracy("temporal-stacked-xgboost", run_kind="live") == {
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", run_kind="live") == {
         "total": 1,
         "correct": 1,
         "accuracy_pct": 100.0,

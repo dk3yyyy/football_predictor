@@ -167,12 +167,12 @@ The API listens on `http://127.0.0.1:8000`; interactive documentation is at `htt
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl 'http://127.0.0.1:8000/predictions/upcoming?run_kind=live&limit=20'
-curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost'
+curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost&model_version=3.0.0'
 ```
 
 CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Enabling prediction generation requires both `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY`; callers must send it as a Bearer token.
 
-Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally accepts `backtest`, but reports evaluated count, correct count and accuracy only for non-demo live/backtest rows with complete outcomes; demo requests return provenance and a non-performance notice without synthetic accuracy. Proper probabilistic metrics come from the frozen bundle and dashboard Evaluation page. `legacy` remains migration-only. API validation rejects unknown fields, unsupported run kinds and oversized requests.
+Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally accepts `backtest` and requires an explicit `model_version`, so it reports evaluated count, correct count and accuracy for one model name, version and run kind at a time. Only non-demo live/backtest rows with complete outcomes are evaluated; demo requests return provenance and a non-performance notice without synthetic accuracy. Proper probabilistic metrics come from the frozen bundle and dashboard Evaluation page. `legacy` remains migration-only. API validation rejects unknown fields, unsupported run kinds and oversized requests.
 
 ## Scheduler
 

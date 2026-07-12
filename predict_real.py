@@ -4,7 +4,7 @@ from models.predict import get_predictions
 
 
 def predict_real_match(home_query: str, away_query: str) -> dict | None:
-    matches = get_predictions()
+    matches = get_predictions(persist=False)
     for match in matches:
         if (
             home_query.casefold() in str(match["home_team"]).casefold()
