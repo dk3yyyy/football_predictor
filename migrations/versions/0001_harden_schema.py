@@ -255,39 +255,40 @@ def _upgrade_legacy_predictions(bind) -> None:
             text(
                 """
                 UPDATE predictions_log AS prediction
-                SET actual_winner = COALESCE(
-                        prediction.actual_winner,
-                        (
-                            SELECT evaluated.actual_winner
-                            FROM predictions_log AS evaluated
-                            WHERE evaluated.match_id = prediction.match_id
-                              AND evaluated.model_name = prediction.model_name
-                              AND evaluated.model_version = prediction.model_version
-                              AND evaluated.run_kind = prediction.run_kind
-                              AND evaluated.actual_winner IS NOT NULL
-                            ORDER BY (evaluated.correct IS NOT NULL) DESC,
-                                     COALESCE(evaluated.created_at, '') DESC,
-                                     evaluated.id DESC
-                            LIMIT 1
-                        )
-                    ),
-                    correct = COALESCE(
-                        prediction.correct,
-                        (
-                            SELECT evaluated.correct
-                            FROM predictions_log AS evaluated
-                            WHERE evaluated.match_id = prediction.match_id
-                              AND evaluated.model_name = prediction.model_name
-                              AND evaluated.model_version = prediction.model_version
-                              AND evaluated.run_kind = prediction.run_kind
-                              AND evaluated.actual_winner IS NOT NULL
-                            ORDER BY (evaluated.correct IS NOT NULL) DESC,
-                                     COALESCE(evaluated.created_at, '') DESC,
-                                     evaluated.id DESC
-                            LIMIT 1
-                        )
-                    )
+                SET actual_winner = (
+                    SELECT evaluated.actual_winner
+                    FROM predictions_log AS evaluated
+                    WHERE evaluated.match_id = prediction.match_id
+                      AND evaluated.model_name = prediction.model_name
+                      AND evaluated.model_version = prediction.model_version
+                      AND evaluated.run_kind = prediction.run_kind
+                      AND evaluated.actual_winner IS NOT NULL
+                    ORDER BY (evaluated.correct IS NOT NULL) DESC,
+                             COALESCE(evaluated.created_at, '') DESC,
+                             evaluated.id DESC
+                    LIMIT 1
+                )
                 WHERE prediction.actual_winner IS NULL
+                """
+            )
+        )
+        bind.execute(
+            text(
+                """
+                UPDATE predictions_log
+                SET correct = CASE
+                    WHEN actual_winner = 'HOME_TEAM'
+                         AND pred_home_win > pred_draw
+                         AND pred_home_win > pred_away_win THEN TRUE
+                    WHEN actual_winner = 'DRAW'
+                         AND pred_draw > pred_home_win
+                         AND pred_draw > pred_away_win THEN TRUE
+                    WHEN actual_winner = 'AWAY_TEAM'
+                         AND pred_away_win > pred_home_win
+                         AND pred_away_win > pred_draw THEN TRUE
+                    ELSE FALSE
+                END
+                WHERE actual_winner IS NOT NULL
                 """
             )
         )
