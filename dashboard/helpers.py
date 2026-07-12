@@ -215,9 +215,44 @@ def format_expected_goals(home: object, away: object) -> str:
     try:
         if pd.isna(home) or pd.isna(away):
             return "Not available"
-        return f"{float(home):.1f}–{float(away):.1f}"
+        return f"{float(str(home)):.1f}–{float(str(away)):.1f}"
     except (TypeError, ValueError):
         return "Not available"
+
+
+def evaluation_status(value: object) -> str:
+    """Format nullable correctness without turning missing values into success."""
+    if value is None or pd.isna(value):
+        return "Not evaluated"
+    if value is True or value == 1:
+        return "Correct"
+    if value is False or value == 0:
+        return "Incorrect"
+    return "Not evaluated"
+
+
+def overview_metric_cards(
+    scope: PredictionScope,
+    metrics: dict[str, Any],
+    *,
+    upcoming_count: int,
+) -> list[tuple[str, int | float | str | None]]:
+    """Build context-safe overview cards; backtest rows never become performance evidence."""
+    if scope.run_kind == "demo":
+        return [
+            ("Synthetic forecast rows", upcoming_count),
+            ("Model version label", scope.model_version),
+        ]
+    if scope.run_kind == "backtest":
+        return [
+            ("Evaluated stored rows (n)", int(metrics.get("sample_count") or 0)),
+            ("Scheduled retrospective rows", upcoming_count),
+        ]
+    return [
+        ("Evaluated live predictions (n)", int(metrics.get("sample_count") or 0)),
+        ("Live accuracy", metrics.get("accuracy")),
+        ("Upcoming live forecasts", upcoming_count),
+    ]
 
 
 def available_teams(frame: pd.DataFrame) -> list[str]:

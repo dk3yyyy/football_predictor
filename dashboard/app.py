@@ -16,11 +16,13 @@ from dashboard.helpers import (
     PredictionScope,
     available_teams,
     build_holdout_report,
+    evaluation_status,
     format_expected_goals,
     format_utc,
     list_prediction_scopes,
     load_prediction_metrics,
     load_prediction_rows,
+    overview_metric_cards,
     prepare_performance_series,
     resolve_dashboard_database_url,
     scope_banner,
@@ -100,7 +102,7 @@ def percent(value: object) -> str:
     try:
         if value is None or pd.isna(value):
             return "Not available"
-        return f"{float(value):.1%}"
+        return f"{float(str(value)):.1%}"
     except (TypeError, ValueError):
         return "Not available"
 
@@ -109,7 +111,7 @@ def decimal(value: object, digits: int = 3) -> str:
     try:
         if value is None or pd.isna(value):
             return "Not available"
-        return f"{float(value):.{digits}f}"
+        return f"{float(str(value)):.{digits}f}"
     except (TypeError, ValueError):
         return "Not available"
 
@@ -194,7 +196,7 @@ def results_table(frame: pd.DataFrame) -> list[dict[str, str]]:
                     else "Not available"
                 ),
                 "Actual": outcome_labels.get(str(row.get("actual_winner")), "Not available"),
-                "Evaluation": "Correct" if bool(row.get("correct")) else "Incorrect",
+                "Evaluation": evaluation_status(row.get("correct")),
                 "Home": percent(row.get("pred_home_win")),
                 "Draw": percent(row.get("pred_draw")),
                 "Away": percent(row.get("pred_away_win")),
@@ -250,21 +252,29 @@ if st.sidebar.button("Refresh local data", width="stretch"):
     st.sidebar.success("Cached reads cleared. No external data was fetched.")
     st.rerun()
 
-scopes = safe_data(lambda: cached_scopes(database_url), [])
 scope: PredictionScope | None = None
 metrics: dict[str, Any] = {}
-if scopes:
-    labels = {item.label: item for item in scopes}
-    selected_label = st.sidebar.selectbox("Data context", list(labels))
-    scope = labels[selected_label]
-    metrics = safe_data(lambda: cached_metrics(database_url, scope), {})
-    render_scope_notice(scope, metrics)
-else:
+if page == "Evaluation":
     st.info(
-        "No prediction records are available. For a credential-free interface preview, run "
-        "`make demo-data` and restart the dashboard. For real evaluation, follow the historical "
-        "data and training steps in the README."
+        "BACKTEST · Frozen chronological holdout. These matches were not used to fit or "
+        "calibrate the model."
     )
+    st.sidebar.caption("Evaluation context: model bundle, independent of prediction-row filters")
+else:
+    scopes = safe_data(lambda: cached_scopes(database_url), [])
+    if scopes:
+        labels = {item.label: item for item in scopes}
+        selected_label = st.sidebar.selectbox("Data context", list(labels))
+        selected_scope = labels[selected_label]
+        scope = selected_scope
+        metrics = safe_data(lambda: cached_metrics(database_url, selected_scope), {})
+        render_scope_notice(scope, metrics)
+    else:
+        st.info(
+            "No prediction records are available. For a credential-free interface preview, run "
+            "`make demo-data` and restart the dashboard. For real evaluation, follow the historical "
+            "data and training steps in the README."
+        )
 
 if Path(database.engine.url.database or "").name == "football_predictor_demo.db":
     st.sidebar.caption("Local source: isolated synthetic demo database")
@@ -286,16 +296,19 @@ if page == "Overview":
             lambda: cached_rows(database_url, scope, False, date.today().isoformat(), 50),
             pd.DataFrame(),
         )
+        cards = overview_metric_cards(scope, metrics, upcoming_count=len(upcoming))
+        columns = st.columns(len(cards))
+        for column, (label, value) in zip(columns, cards, strict=True):
+            display_value = percent(value) if label == "Live accuracy" else value
+            column.metric(label, display_value)
         if scope.run_kind == "demo":
-            col1, col2 = st.columns(2)
-            col1.metric("Synthetic forecast rows", len(upcoming))
-            col2.metric("Model version label", scope.model_version)
             st.caption("Demo rows exercise the interface only; performance metrics are suppressed.")
+        elif scope.run_kind == "backtest":
+            st.caption(
+                "Stored retrospective rows are shown for context only. Use Evaluation for the "
+                "authoritative frozen-holdout metrics and baselines."
+            )
         else:
-            col1, col2, col3 = st.columns(3)
-            col1.metric("Evaluated predictions (n)", int(metrics.get("sample_count") or 0))
-            col2.metric("Accuracy", percent(metrics.get("accuracy")))
-            col3.metric("Upcoming forecasts", len(upcoming))
             st.caption(
                 "Live accuracy is descriptive monitoring, not the frozen holdout result. "
                 "Use Evaluation for proper probabilistic scores and baselines."

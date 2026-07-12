@@ -29,7 +29,7 @@ format-check:
 	$(UV_RUN) ruff format --check .
 
 type:
-	$(UV_RUN) mypy config db features models api scheduler.py
+	$(UV_RUN) mypy config db features models api dashboard scheduler.py
 
 test:
 	$(UV_RUN) pytest -q

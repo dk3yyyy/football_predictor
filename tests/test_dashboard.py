@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
+from streamlit.testing.v1 import AppTest
 
 from dashboard.helpers import (
     PredictionScope,
     available_teams,
     build_holdout_report,
+    evaluation_status,
     format_expected_goals,
     load_prediction_metrics,
     load_prediction_rows,
+    overview_metric_cards,
     prepare_performance_series,
     resolve_dashboard_database_url,
     scope_banner,
@@ -167,6 +172,37 @@ def test_optional_expected_goals_have_human_readable_fallback() -> None:
     assert format_expected_goals(1.234, 0.876) == "1.2–0.9"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, "Correct"),
+        (False, "Incorrect"),
+        (1, "Correct"),
+        (0, "Incorrect"),
+        (None, "Not evaluated"),
+        (float("nan"), "Not evaluated"),
+    ],
+)
+def test_evaluation_status_does_not_treat_missing_values_as_correct(
+    value: object, expected: str
+) -> None:
+    assert evaluation_status(value) == expected
+
+
+def test_backtest_overview_cards_never_present_row_accuracy() -> None:
+    scope = PredictionScope("backtest", "temporal-stacked-xgboost", "3.0.0")
+
+    cards = overview_metric_cards(
+        scope,
+        {"sample_count": 12, "accuracy": 0.99},
+        upcoming_count=4,
+    )
+
+    labels = [label for label, _value in cards]
+    assert labels == ["Evaluated stored rows (n)", "Scheduled retrospective rows"]
+    assert "Accuracy" not in labels
+
+
 def test_available_teams_uses_plain_values_without_dataframe_reindexing() -> None:
     frame = pd.DataFrame({"home_team": ["Zulu", "Alpha"], "away_team": ["Alpha", None]})
 
@@ -253,3 +289,68 @@ def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
     assert report["uncalibrated_multiclass_brier"] == pytest.approx(0.58)
     assert report["uncalibrated_maximum_ece"] == pytest.approx(0.16)
     assert report["coverage"] == "Coverage metadata unavailable"
+
+
+def test_evaluation_ignores_demo_selector_and_uses_backtest_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _engine(tmp_path / "demo-evaluation.db")
+    _insert(
+        engine,
+        run_kind="demo",
+        model_name="synthetic-demo-model",
+        model_version="fixture-v1",
+    )
+    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    metadata = {
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "3.0.0",
+        "label_order": ["AWAY", "DRAW", "HOME"],
+        "split_boundaries": {"test_start": "2025-02-01", "test_end": "2025-03-01"},
+        "metrics": {
+            "sample_count": 3,
+            "class_support": [1, 1, 1],
+            "accuracy": 1 / 3,
+            "log_loss": 1.1,
+            "multiclass_brier": 0.67,
+            "majority_accuracy": 1 / 3,
+            "prior_log_loss": 1.1,
+            "prior_multiclass_brier": 0.67,
+        },
+    }
+    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+
+    with patch(
+        "models.train.load_model_bundle",
+        return_value=SimpleNamespace(metadata=metadata),
+    ):
+        app.sidebar.radio[0].set_value("Evaluation").run()
+
+    assert not app.exception
+    assert len(app.sidebar.selectbox) == 0
+    assert any("BACKTEST · Frozen chronological holdout" in item.value for item in app.info)
+    assert not any("SYNTHETIC DEMO" in item.value for item in app.warning)
+    assert any(metric.label == "Holdout sample (n)" for metric in app.metric)
+
+
+def test_evaluation_missing_bundle_still_uses_backtest_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _engine(tmp_path / "demo-missing-bundle.db")
+    _insert(
+        engine,
+        run_kind="demo",
+        model_name="synthetic-demo-model",
+        model_version="fixture-v1",
+    )
+    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+
+    with patch("models.train.load_model_bundle", side_effect=FileNotFoundError):
+        app.sidebar.radio[0].set_value("Evaluation").run()
+
+    assert not app.exception
+    assert len(app.sidebar.selectbox) == 0
+    assert any("BACKTEST · Frozen chronological holdout" in item.value for item in app.info)
+    assert any("No evaluated model bundle is available" in item.value for item in app.info)
+    assert not any("SYNTHETIC DEMO" in item.value for item in app.warning)

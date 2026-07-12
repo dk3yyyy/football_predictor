@@ -35,6 +35,13 @@ def test_documented_make_commands_exist() -> None:
     assert documented <= _make_targets()
 
 
+def test_canonical_type_gate_includes_dashboard() -> None:
+    makefile = (ROOT / "Makefile").read_text()
+
+    type_recipe = makefile.split("type:\n", 1)[1].split("\n\n", 1)[0]
+    assert "dashboard" in type_recipe
+
+
 def test_public_copy_avoids_unsupported_product_claims() -> None:
     copy = "\n".join(
         [
