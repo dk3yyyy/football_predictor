@@ -1,37 +1,62 @@
+from __future__ import annotations
+
 import logging
 import os
-import sys
-from datetime import date, datetime, timezone
+from datetime import date
+from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from config.settings import DATABASE_URL
+from dashboard.helpers import (
+    METRIC_EXPLANATIONS,
+    PredictionScope,
+    available_teams,
+    build_holdout_report,
+    format_expected_goals,
+    format_utc,
+    list_prediction_scopes,
+    load_prediction_metrics,
+    load_prediction_rows,
+    prepare_performance_series,
+    resolve_dashboard_database_url,
+    scope_banner,
+)
 from db.database import Database
+from db.demo_data import default_demo_database_url
 
-st.set_page_config(
-    page_title="AI Football Predictor",
-    page_icon="⚽",
-    layout="wide",
-    initial_sidebar_state="expanded",
+# Streamlit 1.59 converts display tables on a worker thread. Pandas 3's default
+# Arrow string inference can segfault in that path, so keep dashboard strings as objects.
+pd.options.future.infer_string = False
+
+logger = logging.getLogger(__name__)
+RESPONSIBLE_USE = (
+    "Probabilities are uncertain estimates, not certainties or financial recommendations. "
+    "Retrospective performance does not establish future accuracy or betting profitability."
 )
 
-# Custom CSS
+st.set_page_config(
+    page_title="Football Forecasting Lab",
+    page_icon="⚽",
+    layout="wide",
+    initial_sidebar_state="auto",
+)
+
 st.markdown(
     """
     <style>
-    .metric-card {
-        background-color: #f0f2f6;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #2ecc71;
+    [data-testid="stMetric"] {
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        border-radius: .65rem;
+        padding: .85rem;
     }
-    .stMetric {
-        background-color: #ffffff;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    [data-testid="stDataFrame"] { overflow-x: auto; }
+    @media (max-width: 768px) {
+        [data-testid="column"] { min-width: 100% !important; }
+        .block-container { padding-left: 1rem; padding-right: 1rem; }
     }
     </style>
     """,
@@ -39,520 +64,444 @@ st.markdown(
 )
 
 
-# Connect DB safely for multithreading
 @st.cache_resource
-def get_db():
-    return Database()
+def get_database(database_url: str) -> Database:
+    return Database(database_url)
 
 
-logger = logging.getLogger(__name__)
-CURRENT_MODEL_NAME = "temporal-stacked-xgboost"
+@st.cache_data(ttl=300)
+def cached_scopes(database_url: str) -> list[PredictionScope]:
+    return list_prediction_scopes(get_database(database_url).engine)
 
-db = get_db()
 
-# Sidebar
-st.sidebar.header("⚽ AI Football Predictor")
-st.sidebar.markdown("---")
+@st.cache_data(ttl=300)
+def cached_rows(
+    database_url: str,
+    scope: PredictionScope,
+    evaluated: bool | None,
+    from_date: str | None = None,
+    limit: int | None = 100,
+) -> pd.DataFrame:
+    return load_prediction_rows(
+        get_database(database_url).engine,
+        scope,
+        evaluated=evaluated,
+        from_date=from_date,
+        limit=limit,
+    )
 
-# Navigation
+
+@st.cache_data(ttl=300)
+def cached_metrics(database_url: str, scope: PredictionScope) -> dict[str, Any]:
+    return load_prediction_metrics(get_database(database_url).engine, scope)
+
+
+def percent(value: object) -> str:
+    try:
+        if value is None or pd.isna(value):
+            return "Not available"
+        return f"{float(value):.1%}"
+    except (TypeError, ValueError):
+        return "Not available"
+
+
+def decimal(value: object, digits: int = 3) -> str:
+    try:
+        if value is None or pd.isna(value):
+            return "Not available"
+        return f"{float(value):.{digits}f}"
+    except (TypeError, ValueError):
+        return "Not available"
+
+
+def safe_data(operation, fallback):
+    try:
+        return operation()
+    except (SQLAlchemyError, OSError, ValueError) as exc:
+        logger.exception("Dashboard data operation failed", exc_info=exc)
+        st.error(
+            "The local dashboard data is unavailable. Apply the database migration with "
+            "`make init-db`, then refresh this page."
+        )
+        return fallback
+
+
+def render_scope_notice(scope: PredictionScope, metrics: dict[str, Any]) -> None:
+    message = scope_banner(
+        scope,
+        int(metrics.get("sample_count") or 0),
+        metrics.get("evaluation_start"),
+        metrics.get("evaluation_end"),
+    )
+    if scope.run_kind == "demo":
+        st.warning(message, icon="🧪")
+    else:
+        st.info(message)
+    st.caption(
+        f"Scope: {scope.run_kind} · Model: {scope.model_name} · Version: {scope.model_version}"
+    )
+
+
+def forecast_table(frame: pd.DataFrame) -> list[dict[str, str]]:
+    if frame.empty:
+        return []
+    records: list[dict[str, str]] = []
+    for row in frame.to_dict(orient="records"):
+        home = row.get("home_team")
+        away = row.get("away_team")
+        records.append(
+            {
+                "Kickoff (UTC)": format_utc(row.get("match_date")),
+                "Fixture": (
+                    f"{home if pd.notna(home) else 'Unknown'} vs "
+                    f"{away if pd.notna(away) else 'Unknown'}"
+                ),
+                "Top outcome": (
+                    str(row.get("predicted_outcome"))
+                    if pd.notna(row.get("predicted_outcome"))
+                    else "Not available"
+                ),
+                "Top probability": percent(row.get("top_outcome_probability")),
+                "Home": percent(row.get("pred_home_win")),
+                "Draw": percent(row.get("pred_draw")),
+                "Away": percent(row.get("pred_away_win")),
+                "Model-estimated goals": format_expected_goals(
+                    row.get("pred_home_goals"), row.get("pred_away_goals")
+                ),
+            }
+        )
+    return records
+
+
+def results_table(frame: pd.DataFrame) -> list[dict[str, str]]:
+    if frame.empty:
+        return []
+    outcome_labels = {"HOME_TEAM": "Home", "DRAW": "Draw", "AWAY_TEAM": "Away"}
+    records: list[dict[str, str]] = []
+    for row in frame.to_dict(orient="records"):
+        home = row.get("home_team")
+        away = row.get("away_team")
+        records.append(
+            {
+                "Kickoff (UTC)": format_utc(row.get("match_date")),
+                "Fixture": (
+                    f"{home if pd.notna(home) else 'Unknown'} vs "
+                    f"{away if pd.notna(away) else 'Unknown'}"
+                ),
+                "Forecast": (
+                    str(row.get("predicted_outcome"))
+                    if pd.notna(row.get("predicted_outcome"))
+                    else "Not available"
+                ),
+                "Actual": outcome_labels.get(str(row.get("actual_winner")), "Not available"),
+                "Evaluation": "Correct" if bool(row.get("correct")) else "Incorrect",
+                "Home": percent(row.get("pred_home_win")),
+                "Draw": percent(row.get("pred_draw")),
+                "Away": percent(row.get("pred_away_win")),
+            }
+        )
+    return records
+
+
+def render_forecasts(records: list[dict[str, str]]) -> None:
+    for record in records:
+        with st.container(border=True):
+            st.markdown(f"**{record['Fixture']}**")
+            st.caption(f"{record['Kickoff (UTC)']} · Top outcome: {record['Top outcome']}")
+            col1, col2, col3, col4 = st.columns(4)
+            col1.metric("Top probability", record["Top probability"])
+            col2.metric("Home", record["Home"])
+            col3.metric("Draw", record["Draw"])
+            col4.metric("Away", record["Away"])
+            st.caption(
+                "Model-estimated goals (not an exact-score forecast): "
+                f"{record['Model-estimated goals']}"
+            )
+
+
+def render_results(records: list[dict[str, str]]) -> None:
+    for record in records:
+        with st.container(border=True):
+            st.markdown(f"**{record['Fixture']} · {record['Evaluation']}**")
+            st.caption(
+                f"{record['Kickoff (UTC)']} · Forecast: {record['Forecast']} · "
+                f"Actual: {record['Actual']}"
+            )
+            st.write(f"Home {record['Home']} · Draw {record['Draw']} · Away {record['Away']}")
+
+
+explicit_database_url = os.environ.get("DATABASE_URL")
+database_url = resolve_dashboard_database_url(
+    explicit_database_url,
+    DATABASE_URL,
+    default_demo_database_url(),
+)
+database = get_database(database_url)
+
+st.sidebar.title("Football Forecasting Lab")
 page = st.sidebar.radio(
     "Navigation",
-    ["📊 Dashboard", "🔮 Predictions", "📈 Model Performance", "✅ Results", "ℹ️ About"],
-    index=0,
+    ["Overview", "Upcoming forecasts", "Evaluation", "Live results", "Methodology"],
 )
+if st.sidebar.button("Refresh local data", width="stretch"):
+    cached_scopes.clear()
+    cached_rows.clear()
+    cached_metrics.clear()
+    st.sidebar.success("Cached reads cleared. No external data was fetched.")
+    st.rerun()
 
+scopes = safe_data(lambda: cached_scopes(database_url), [])
+scope: PredictionScope | None = None
+metrics: dict[str, Any] = {}
+if scopes:
+    labels = {item.label: item for item in scopes}
+    selected_label = st.sidebar.selectbox("Data context", list(labels))
+    scope = labels[selected_label]
+    metrics = safe_data(lambda: cached_metrics(database_url, scope), {})
+    render_scope_notice(scope, metrics)
+else:
+    st.info(
+        "No prediction records are available. For a credential-free interface preview, run "
+        "`make demo-data` and restart the dashboard. For real evaluation, follow the historical "
+        "data and training steps in the README."
+    )
 
-# Load data functions
-@st.cache_data(ttl=300)
-def load_metrics(live_only=True):
-    query = """
-        SELECT
-            COUNT(*) as total,
-            SUM(correct) as correct_preds,
-            AVG(CASE WHEN actual_winner = 'HOME_TEAM' THEN pred_home_win
-                     WHEN actual_winner = 'AWAY_TEAM' THEN pred_away_win
-                     WHEN actual_winner = 'DRAW' THEN pred_draw END) as avg_prob
-        FROM predictions_log
-        WHERE actual_winner IS NOT NULL
-    """
-    if live_only:
-        query += " AND model_name = :model_name"
+if Path(database.engine.url.database or "").name == "football_predictor_demo.db":
+    st.sidebar.caption("Local source: isolated synthetic demo database")
+else:
+    st.sidebar.caption("Local source: configured SQLite database")
+st.sidebar.caption("Cached database reads expire after 5 minutes.")
 
-    with db.engine.connect() as conn:
-        return conn.execute(text(query), {"model_name": CURRENT_MODEL_NAME}).fetchone()
-
-
-@st.cache_data(ttl=300)
-def load_upcoming(date_filter):
-    query = """
-        SELECT DISTINCT match_id, match_date, home_team, away_team,
-               pred_home_win, pred_draw, pred_away_win,
-               pred_home_goals, pred_away_goals
-        FROM predictions_log
-        WHERE actual_winner IS NULL
-        AND model_name = :model_name
-        AND date(match_date) >= date(:dt)
-        GROUP BY match_id
-        ORDER BY match_date ASC
-        LIMIT 50
-    """
-    with db.engine.connect() as conn:
-        df = pd.read_sql(
-            text(query), conn, params={"dt": date_filter, "model_name": CURRENT_MODEL_NAME}
+if page == "Overview":
+    st.title("Football forecasting, evaluated honestly")
+    st.write(
+        "Explore match-outcome probabilities and retrospective model evaluation. "
+        "This is an experimental sports-analytics project, not betting advice."
+    )
+    if scope is None:
+        st.subheader("Start with the offline interface demo")
+        st.code("make demo-data\nmake run-dashboard", language="bash")
+    else:
+        upcoming = safe_data(
+            lambda: cached_rows(database_url, scope, False, date.today().isoformat(), 50),
+            pd.DataFrame(),
         )
-
-        # Calculate predicted winner from probabilities
-        def get_winner(row):
-            max_prob = max(row["pred_home_win"], row["pred_draw"], row["pred_away_win"])
-            if max_prob == row["pred_home_win"]:
-                return "HOME"
-            elif max_prob == row["pred_away_win"]:
-                return "AWAY"
-            else:
-                return "DRAW"
-
-        df["predicted_winner"] = df.apply(get_winner, axis=1)
-        return df
-
-
-@st.cache_data(ttl=300)
-def load_historical():
-    query = """
-        SELECT match_date, home_team, away_team, actual_winner, correct,
-               pred_home_win, pred_draw, pred_away_win
-        FROM predictions_log
-        WHERE actual_winner IS NOT NULL
-        AND model_name = :model_name
-        ORDER BY match_date DESC
-        LIMIT 100
-    """
-    with db.engine.connect() as conn:
-        df = pd.read_sql(text(query), conn, params={"model_name": CURRENT_MODEL_NAME})
-
-        # Calculate predicted winner from probabilities
-        def get_winner(row):
-            max_prob = max(row["pred_home_win"], row["pred_draw"], row["pred_away_win"])
-            if max_prob == row["pred_home_win"]:
-                return "HOME"
-            elif max_prob == row["pred_away_win"]:
-                return "AWAY"
-            else:
-                return "DRAW"
-
-        df["predicted_winner"] = df.apply(get_winner, axis=1)
-        return df
-
-
-@st.cache_data(ttl=300)
-def load_feature_importance():
-    # The calibrated estimator is intentionally frozen inside a versioned bundle.
-    # Feature importance is omitted rather than reaching through private wrapper internals.
-    return None
-
-
-if page == "📊 Dashboard":
-    st.title("⚽ AI Football Predictor Dashboard")
-
-    # Load metrics (live only, not backtest)
-    metrics = load_metrics(live_only=True)
-
-    # Top metrics row
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        if metrics and metrics.total > 0:
-            accuracy = metrics.correct_preds / metrics.total * 100
-            st.metric("Live Accuracy", f"{accuracy:.1f}%")
-        else:
-            st.metric("Model Accuracy", "No data")
-
-    with col2:
-        if metrics and metrics.total > 0:
-            st.metric("Total Predictions", f"{metrics.total}")
-        else:
-            st.metric("Total Predictions", "0")
-
-    with col3:
-        upcoming_query = "SELECT COUNT(DISTINCT match_id) as cnt FROM predictions_log WHERE actual_winner IS NULL"
-        with db.engine.connect() as conn:
-            result = conn.execute(text(upcoming_query)).fetchone()
-            st.metric("Upcoming Matches", f"{result.cnt}" if result else "0")
-
-    with col4:
-        if metrics and metrics.avg_prob:
-            st.metric("Avg Confidence", f"{metrics.avg_prob:.1%}")
-        else:
-            st.metric("Avg Confidence", "N/A")
-
-    st.markdown("---")
-
-    # Main content
-    col_left, col_right = st.columns([2, 1])
-
-    with col_left:
-        st.subheader("🔮 Upcoming Predictions")
-
-        date_filter = st.date_input("Filter from date:", date.today())
-        df_upcoming = load_upcoming(date_filter)
-
-        if df_upcoming.empty:
-            st.info("No upcoming predictions found. Run the model trainer to generate predictions.")
-        else:
-            # Format dataframe for display
-            display_df = df_upcoming.copy()
-            display_df["match"] = display_df["home_team"] + " vs " + display_df["away_team"]
-            display_df["confidence"] = display_df.apply(
-                lambda r: max(r["pred_home_win"], r["pred_draw"], r["pred_away_win"]), axis=1
-            )
-
-            for _, row in display_df.iterrows():
-                with st.container():
-                    col_a, col_b, col_c = st.columns([3, 2, 1])
-                    with col_a:
-                        st.markdown(f"**{row['home_team']} vs {row['away_team']}**")
-                        st.caption(
-                            f"{row['match_date'].strftime('%Y-%m-%d %H:%M') if hasattr(row['match_date'], 'strftime') else row['match_date']}"
-                        )
-                    with col_b:
-                        winner = row["predicted_winner"]
-                        conf = row["confidence"]
-                        if winner == "HOME":
-                            st.success(f"🏠 Home Win ({conf:.1%})")
-                        elif winner == "AWAY":
-                            st.error(f"✈️ Away Win ({conf:.1%})")
-                        else:
-                            st.warning(f"🤝 Draw ({conf:.1%})")
-                    with col_c:
-                        st.metric(
-                            "Pred Goals",
-                            f"{row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}",
-                        )
-                st.divider()
-
-    with col_right:
-        st.subheader("📈 Model Insights")
-
-        # Feature importance
-        fi_df = load_feature_importance()
-        if fi_df is not None:
-            st.markdown("**Top 10 Important Features**")
-            st.bar_chart(fi_df.head(10).set_index("feature")["importance"], color="#2ecc71")
-
-        # Recent accuracy trend
-        st.markdown("**Recent Performance**")
-        hist_df = load_historical()
-        if not hist_df.empty:
-            hist_df["correct_int"] = hist_df["correct"].astype(int)
-            hist_df["rolling_acc"] = hist_df["correct_int"].rolling(20, min_periods=1).mean()
-            st.line_chart(hist_df.tail(50).set_index("match_date")["rolling_acc"], color="#3498db")
-
-elif page == "🔮 Predictions":
-    st.title("🔮 Match Predictions")
-
-    tab1, tab2 = st.tabs(["Upcoming", "Historical"])
-
-    with tab1:
-        st.header("Upcoming Fixtures")
-        date_filter = st.date_input("Show from:", date.today(), key="pred_date")
-
-        df_upcoming = load_upcoming(date_filter)
-
-        if df_upcoming.empty:
-            st.info("No predictions available.")
-        else:
-            # Filters
+        if scope.run_kind == "demo":
             col1, col2 = st.columns(2)
-            with col1:
-                teams = ["All"] + sorted(
-                    pd.unique(df_upcoming[["home_team", "away_team"]].values.ravel()).tolist()
-                )
-                selected_team = st.selectbox("Filter by team:", teams)
-
-            with col2:
-                min_conf = st.slider("Min confidence:", 0.0, 1.0, 0.0, 0.05)
-
-            if selected_team != "All":
-                df_upcoming = df_upcoming[
-                    (df_upcoming["home_team"] == selected_team)
-                    | (df_upcoming["away_team"] == selected_team)
-                ]
-
-            # Display predictions
-            for _, row in df_upcoming.iterrows():
-                confidence = max(row["pred_home_win"], row["pred_draw"], row["pred_away_win"])
-                if confidence < min_conf:
-                    continue
-
-                with st.expander(
-                    f"{row['home_team']} vs {row['away_team']} - {row['match_date'].strftime('%Y-%m-%d') if hasattr(row['match_date'], 'strftime') else row['match_date']}"
-                ):
-                    col_a, col_b, col_c = st.columns(3)
-
-                    with col_a:
-                        st.metric("Home Win", f"{row['pred_home_win']:.1%}")
-                        st.progress(row["pred_home_win"])
-
-                    with col_b:
-                        st.metric("Draw", f"{row['pred_draw']:.1%}")
-                        st.progress(row["pred_draw"])
-
-                    with col_c:
-                        st.metric("Away Win", f"{row['pred_away_win']:.1%}")
-                        st.progress(row["pred_away_win"])
-
-                    st.caption(
-                        f"Predicted Score: {row['pred_home_goals']:.1f} - {row['pred_away_goals']:.1f}"
-                    )
-
-    with tab2:
-        st.header("Historical Results")
-        hist_df = load_historical()
-
-        if hist_df.empty:
-            st.info("No historical predictions yet.")
+            col1.metric("Synthetic forecast rows", len(upcoming))
+            col2.metric("Model version label", scope.model_version)
+            st.caption("Demo rows exercise the interface only; performance metrics are suppressed.")
         else:
-            # Summary stats
-            total = len(hist_df)
-            correct = hist_df["correct"].sum()
-            accuracy = correct / total * 100
-
             col1, col2, col3 = st.columns(3)
-            col1.metric("Total Matches", total)
-            col2.metric("Correct Predictions", int(correct))
-            col3.metric("Accuracy", f"{accuracy:.1f}%")
-
-            # Detailed table
-            st.dataframe(
-                hist_df.style.apply(
-                    lambda x: [
-                        "background-color: #d4edda" if v else "background-color: #f8d7da"
-                        for v in x["correct"]
-                    ],
-                    axis=1,
-                ),
-                use_container_width=True,
+            col1.metric("Evaluated predictions (n)", int(metrics.get("sample_count") or 0))
+            col2.metric("Accuracy", percent(metrics.get("accuracy")))
+            col3.metric("Upcoming forecasts", len(upcoming))
+            st.caption(
+                "Live accuracy is descriptive monitoring, not the frozen holdout result. "
+                "Use Evaluation for proper probabilistic scores and baselines."
             )
+        st.subheader("Next forecasts")
+        if upcoming.empty:
+            st.info("No scheduled forecasts match this context and date.")
+        else:
+            render_forecasts(forecast_table(upcoming.head(8)))
+            st.caption(f"Showing {min(len(upcoming), 8)} of {len(upcoming)} loaded forecasts.")
+    st.warning(RESPONSIBLE_USE)
 
-elif page == "📈 Model Performance":
-    st.title("📈 Model Performance Metrics")
+elif page == "Upcoming forecasts":
+    st.title("Upcoming forecasts")
+    st.write("Compare all three outcome probabilities before kickoff. Outcome styling is neutral.")
+    if scope is not None:
+        date_filter = st.date_input("Show fixtures from", date.today())
+        frame = safe_data(
+            lambda: cached_rows(database_url, scope, False, date_filter.isoformat(), 50),
+            pd.DataFrame(),
+        )
+        if frame.empty:
+            st.info(
+                "No scheduled forecasts match this context. Demo users can rerun `make demo-data`; "
+                "real-data users must load fixtures and generate predictions separately."
+            )
+        else:
+            team_options = available_teams(frame)
+            col1, col2 = st.columns(2)
+            selected_team = col1.selectbox("Team", ["All teams", *team_options])
+            minimum_probability = col2.slider(
+                "Minimum top-outcome probability", 0.0, 1.0, 0.0, 0.05
+            )
+            filtered = frame[frame["top_outcome_probability"] >= minimum_probability]
+            if selected_team != "All teams":
+                filtered = filtered[
+                    (filtered["home_team"] == selected_team)
+                    | (filtered["away_team"] == selected_team)
+                ]
+            st.caption(f"{len(filtered)} of {len(frame)} loaded forecasts match the filters.")
+            if filtered.empty:
+                st.info("No forecasts match these filters. Reset the controls to see all rows.")
+            else:
+                render_forecasts(forecast_table(filtered))
+            st.caption("The dashboard loads at most 50 upcoming forecasts per context.")
+    st.warning(RESPONSIBLE_USE)
 
-    bundle = None
+elif page == "Evaluation":
+    st.title("Frozen chronological holdout")
+    st.write(
+        "The model bundle is the authoritative retrospective evaluation artifact. Stored live, "
+        "backtest and demo rows are never combined into this report."
+    )
     try:
         from models.train import load_model_bundle
 
         bundle = load_model_bundle()
-        st.success("✅ Versioned model bundle loaded")
-    except Exception as e:
-        st.error(f"Could not load the model bundle: {e}")
-        st.stop()
-
-    assert bundle is not None
-    st.subheader("Frozen chronological holdout")
-    st.json(bundle.metadata["metrics"])
-    st.caption(
-        f"Training cutoff: {bundle.metadata['training_cutoff']} · "
-        f"Model version: {bundle.metadata['model_version']}"
-    )
-    for limitation in bundle.metadata.get("limitations", []):
-        st.warning(limitation)
-
-    st.markdown("---")
-
-    # Historical performance
-    st.subheader("Prediction Accuracy Over Time")
-    hist_df = load_historical()
-
-    if not hist_df.empty:
-        hist_df["correct_int"] = hist_df["correct"].astype(int)
-        hist_df["cumulative_acc"] = hist_df["correct_int"].expanding().mean()
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.markdown("**Cumulative Accuracy**")
-            st.line_chart(hist_df.set_index("match_date")["cumulative_acc"], color="#2ecc71")
-
-        with col2:
-            st.markdown("**Recent Form (Last 50)**")
-            hist_df["rolling_acc"] = hist_df["correct_int"].rolling(20, min_periods=1).mean()
-            st.line_chart(hist_df.tail(50).set_index("match_date")["rolling_acc"], color="#3498db")
-
-        # Distribution of predictions
-        st.markdown("**Prediction Confidence Distribution**")
-        fig_data = pd.DataFrame(
-            {
-                "Home Win": hist_df["pred_home_win"],
-                "Draw": hist_df["pred_draw"],
-                "Away Win": hist_df["pred_away_win"],
-            }
-        ).melt(var_name="Outcome", value_name="Probability")
-        st.bar_chart(fig_data.groupby("Outcome")["Probability"].mean())
-
-elif page == "✅ Results":
-    st.title("✅ Prediction Results")
-
-    # Filter options
-    col_filter1, col_filter2 = st.columns(2)
-    with col_filter1:
-        show_type = st.radio("Show:", ["All", "Live Only", "Backtest Only"], horizontal=True)
-
-    # Build query based on filter
-    query = """
-        SELECT match_date, home_team, away_team,
-               pred_home_win, pred_draw, pred_away_win,
-               actual_winner, correct,
-               model_name
-        FROM predictions_log
-        WHERE actual_winner IS NOT NULL
-        AND model_name = :model_name
-    """
-
-    with db.engine.connect() as conn:
-        df = pd.read_sql(text(query), conn, params={"model_name": CURRENT_MODEL_NAME})
-
-    if df.empty:
-        st.info("No completed predictions yet.")
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        logger.info("Model bundle unavailable for dashboard evaluation: %s", exc)
+        st.info(
+            "No evaluated model bundle is available. The offline demo does not create performance "
+            "evidence. To run a real retrospective evaluation, load historical data, train the "
+            "model, then return here."
+        )
+        st.code(
+            "make init-db\nuv run --locked python backfill.py\n"
+            "uv run --locked python -m models.train\nuv run --locked python seed_accuracy.py",
+            language="bash",
+        )
     else:
-        # Split into live vs backtest
-        df["is_backtest"] = df["model_name"].str.contains("backtest", case=False)
-
-        # Apply filter
-        if show_type == "Live Only":
-            df = df[~df["is_backtest"]]
-        elif show_type == "Backtest Only":
-            df = df[df["is_backtest"]]
-
-        # Summary metrics
-        st.subheader("📊 Performance Summary")
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        live_df = df[~df["is_backtest"]]
-        backtest_df = df[df["is_backtest"]]
-
-        with col1:
-            total = len(df)
-            if total > 0:
-                acc = df["correct"].mean() * 100
-                st.metric("Accuracy", f"{acc:.1f}%")
-            else:
-                st.metric("Accuracy", "N/A")
-
-        with col2:
-            st.metric("Total", len(df))
-
-        with col3:
-            if not live_df.empty:
-                live_acc = live_df["correct"].mean() * 100
-                st.metric("Live", f"{live_acc:.1f}%")
-            else:
-                st.metric("Live", "0")
-
-        with col4:
-            if not backtest_df.empty:
-                bt_acc = backtest_df["correct"].mean() * 100
-                st.metric("Backtest", f"{bt_acc:.1f}%")
-            else:
-                st.metric("Backtest", "0")
-
-        st.markdown("---")
-
-        # Wins and Losses tabs
-        wins_tab, losses_tab, all_tab = st.tabs(["✅ Wins", "❌ Losses", "📋 All Results"])
-
-        with wins_tab:
-            win_df = df[df["correct"] == 1].sort_values("match_date", ascending=False)
-            st.subheader(f"Correct Predictions ({len(win_df)})")
-            if not win_df.empty:
-                # Color the actual_winner column
-                styled = win_df[
-                    [
-                        "match_date",
-                        "home_team",
-                        "away_team",
-                        "actual_winner",
-                        "pred_home_win",
-                        "pred_away_win",
-                    ]
-                ].style.format({"pred_home_win": "{:.1%}", "pred_away_win": "{:.1%}"})
-                st.dataframe(styled, use_container_width=True)
-
-        with losses_tab:
-            loss_df = df[df["correct"] == 0].sort_values("match_date", ascending=False)
-            st.subheader(f"Incorrect Predictions ({len(loss_df)})")
-            if not loss_df.empty:
-                styled = loss_df[
-                    [
-                        "match_date",
-                        "home_team",
-                        "away_team",
-                        "actual_winner",
-                        "pred_home_win",
-                        "pred_away_win",
-                    ]
-                ].style.format({"pred_home_win": "{:.1%}", "pred_away_win": "{:.1%}"})
-                st.dataframe(styled, use_container_width=True)
-
-        with all_tab:
-            st.subheader(f"All Results ({len(df)})")
-
-            # Simple color mapping
-            def color_correct(val):
-                color = "#d4edda" if val == 1 else "#f8d7da"
-                return f"background-color: {color}"
-
-            st.dataframe(
-                df[
-                    [
-                        "match_date",
-                        "home_team",
-                        "away_team",
-                        "actual_winner",
-                        "correct",
-                        "is_backtest",
-                    ]
-                ].style.apply(color_correct, subset=["correct"]),
-                use_container_width=True,
+        report = build_holdout_report(bundle.metadata)
+        st.caption(
+            f"Model {report['model_name']} · Version {report['model_version']} · "
+            f"Test window {report['evaluation_window']}"
+        )
+        if report["coverage"] == "Coverage metadata unavailable":
+            st.warning(
+                "Coverage metadata unavailable. Treat these numbers as a local holdout result, not "
+                "a broad claim about leagues, seasons or future matches."
             )
+        else:
+            st.write("Data coverage", report["coverage"])
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Holdout sample (n)", report["sample_count"] or "Not available")
+        col2.metric("Accuracy", percent(report["accuracy"]))
+        col3.metric("Log loss", decimal(report["log_loss"]))
+        col4.metric("Multiclass Brier", decimal(report["multiclass_brier"]))
+        st.caption(
+            f"{METRIC_EXPLANATIONS['Accuracy']} {METRIC_EXPLANATIONS['Log loss']} "
+            f"{METRIC_EXPLANATIONS['Multiclass Brier']}"
+        )
 
-elif page == "ℹ️ About":
-    st.title("ℹ️ About AI Football Predictor")
+        st.subheader("Baselines")
+        st.markdown(
+            f"**Calibrated model:** accuracy {percent(report['accuracy'])}; log loss "
+            f"{decimal(report['log_loss'])}; Brier {decimal(report['multiclass_brier'])}."
+        )
+        st.markdown(
+            f"**Training-window majority class:** accuracy {percent(report['majority_accuracy'])}."
+        )
+        st.markdown(
+            f"**Training-window class priors:** log loss {decimal(report['prior_log_loss'])}; "
+            f"Brier {decimal(report['prior_multiclass_brier'])}."
+        )
+        st.caption(
+            f"{METRIC_EXPLANATIONS['Majority baseline']} "
+            f"{METRIC_EXPLANATIONS['Prior-probability baseline']}"
+        )
 
+        st.subheader("Calibration")
+        st.markdown(
+            f"**Before calibration:** log loss {decimal(report['uncalibrated_log_loss'])}; "
+            f"Brier {decimal(report['uncalibrated_multiclass_brier'])}; maximum ECE "
+            f"{decimal(report['uncalibrated_maximum_ece'])}."
+        )
+        st.markdown(
+            f"**After calibration:** log loss {decimal(report['log_loss'])}; Brier "
+            f"{decimal(report['multiclass_brier'])}; maximum ECE "
+            f"{decimal(report['maximum_ece'])}."
+        )
+        st.caption(METRIC_EXPLANATIONS["Calibration"])
+        st.write("Class support", report["class_support"] or "Not available")
+        st.write("Classwise ECE", report["classwise_ece"] or "Not available")
+        st.caption(
+            f"Calibration method: {report['calibration_method'] or 'Not available'} · "
+            f"Training cutoff: {format_utc(report['training_cutoff'])} · "
+            f"Bundle built: {format_utc(report['created_at'])}"
+        )
+        for limitation in report["limitations"]:
+            st.warning(str(limitation))
+    st.warning(RESPONSIBLE_USE)
+
+elif page == "Live results":
+    st.title("Live results")
+    st.write("Operational monitoring for completed pre-kickoff forecasts.")
+    if scope is not None and scope.run_kind != "live":
+        st.info("Select a Live monitoring context in the sidebar to view live results.")
+        if scope.run_kind == "demo":
+            st.caption("Synthetic completed rows are not shown here as performance evidence.")
+    elif scope is not None:
+        frame = safe_data(lambda: cached_rows(database_url, scope, True, None, 100), pd.DataFrame())
+        if frame.empty:
+            st.info("No completed live predictions are available for this model version.")
+        else:
+            performance = prepare_performance_series(frame)
+            col1, col2 = st.columns(2)
+            col1.metric("Evaluated live predictions (n)", len(performance))
+            col2.metric("Live accuracy", percent(performance["correct_int"].mean()))
+            st.caption(
+                f"Evaluation window: {format_utc(performance['match_date'].min(), date_only=True)} "
+                f"to {format_utc(performance['match_date'].max(), date_only=True)}. "
+                "Rows are ordered oldest to newest before calculation."
+            )
+            st.subheader("20-match rolling accuracy")
+            chart = performance.set_index("match_date")[["rolling_accuracy"]].rename(
+                columns={"rolling_accuracy": "20-match rolling accuracy"}
+            )
+            st.line_chart(chart, y_label="Accuracy", x_label="Kickoff (UTC)")
+            observed = min(20, len(performance))
+            st.caption(
+                f"Latest window: {observed}/20 matches. Early windows are unstable until 20 "
+                "evaluated matches are available."
+            )
+            correct_tab, incorrect_tab, all_tab = st.tabs(["Correct", "Incorrect", "All evaluated"])
+            with correct_tab:
+                correct = frame[frame["correct"] == 1]
+                if correct.empty:
+                    st.info("No correct forecasts in the loaded window.")
+                else:
+                    render_results(results_table(correct))
+            with incorrect_tab:
+                incorrect = frame[frame["correct"] == 0]
+                if incorrect.empty:
+                    st.info("No incorrect forecasts in the loaded window.")
+                else:
+                    render_results(results_table(incorrect))
+            with all_tab:
+                render_results(results_table(frame))
+            st.caption("Showing at most the 100 most recent evaluated rows for this live context.")
+    st.warning(RESPONSIBLE_USE)
+
+else:
+    st.title("Methodology and limitations")
     st.markdown(
         """
-        ### How it works
+        This project treats football forecasting as a temporal sports-analytics problem.
 
-        This system uses machine learning to predict football match outcomes:
+        1. Historical matches are ordered by kickoff time.
+        2. Features use information available before each kickoff.
+        3. Goal-model stacking uses expanding-window out-of-fold predictions.
+        4. Outcome probabilities are calibrated on a separate chronological window.
+        5. A final chronological holdout remains untouched until evaluation.
 
-        1. **Data Collection**: Fetches match data from Football-data.org API
-        2. **Feature Engineering**: Calculates only pre-kickoff features including:
-           - Team form (overall and home/away split)
-           - Head-to-head records
-           - Days of rest
-           - Simultaneously updated Elo ratings
+        **Data contexts**
 
-        3. **Model Training**: Uses expanding-window goal-model predictions, a separate
-           calibration window, and an untouched chronological holdout
-        4. **Prediction**: Generates probabilities for Home Win, Draw, and Away Win
+        - **Live**: predictions generated before kickoff and later matched with results.
+        - **Backtest**: retrospective prediction rows, isolated from live monitoring.
+        - **Synthetic demo**: fictional teams and hand-authored probabilities for UI testing only.
 
-        ### Limitations
-
-        - xG, odds, injuries, and lineups are excluded until historical as-of snapshots exist
-        - Holdout results are retrospective and do not establish betting profitability
-        - Live accuracy is shown without an invented fixed "random" baseline
-
-        ### Technical Stack
-
-        - **Backend**: Python, SQLAlchemy, XGBoost
-        - **Database**: SQLite
-        - **Frontend**: Streamlit
-        - **Scheduling**: APScheduler
+        Historical xG, odds, injuries and lineups remain excluded until reliable as-of snapshots
+        exist. Data providers can impose authentication, rate limits, coverage gaps and schema
+        changes. A clean holdout does not remove distribution shift or guarantee future accuracy.
         """
     )
-
-    st.markdown("---")
-    st.caption("Built with ❤️ using AI • Data from Football-data.org")
-
-# Footer
-st.sidebar.markdown("---")
-st.sidebar.caption(f"Last updated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
+    st.warning(RESPONSIBLE_USE)
+    st.caption(
+        "Stack: Python, pandas, scikit-learn, XGBoost, SQLAlchemy, FastAPI and Streamlit. "
+        "See README.md for setup, data provenance and test commands."
+    )

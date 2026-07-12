@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from sqlalchemy import create_engine, text
+
+from dashboard.helpers import (
+    PredictionScope,
+    available_teams,
+    build_holdout_report,
+    format_expected_goals,
+    load_prediction_metrics,
+    load_prediction_rows,
+    prepare_performance_series,
+    resolve_dashboard_database_url,
+    scope_banner,
+)
+
+
+def _engine(path: Path):
+    engine = create_engine(f"sqlite:///{path}", future=True)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE predictions_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    match_id INTEGER NOT NULL,
+                    home_team TEXT,
+                    away_team TEXT,
+                    match_date TEXT,
+                    league_key TEXT,
+                    model_name TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    run_kind TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    pred_home_win FLOAT,
+                    pred_draw FLOAT,
+                    pred_away_win FLOAT,
+                    pred_home_goals FLOAT,
+                    pred_away_goals FLOAT,
+                    actual_winner TEXT,
+                    correct BOOLEAN,
+                    created_at TEXT
+                )
+                """
+            )
+        )
+    return engine
+
+
+def _insert(engine, **overrides: object) -> None:
+    row = {
+        "match_id": 1,
+        "home_team": "Northbridge",
+        "away_team": "Riverside",
+        "match_date": "2026-08-01T15:00:00+00:00",
+        "league_key": "league",
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "3.0.0",
+        "run_kind": "live",
+        "run_id": "run-1",
+        "pred_home_win": 0.5,
+        "pred_draw": 0.3,
+        "pred_away_win": 0.2,
+        "pred_home_goals": 1.4,
+        "pred_away_goals": 0.9,
+        "actual_winner": None,
+        "correct": None,
+        "created_at": "2026-07-01T00:00:00+00:00",
+    }
+    row.update(overrides)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log (
+                    match_id, home_team, away_team, match_date, league_key,
+                    model_name, model_version, run_kind, run_id,
+                    pred_home_win, pred_draw, pred_away_win,
+                    pred_home_goals, pred_away_goals, actual_winner, correct, created_at
+                ) VALUES (
+                    :match_id, :home_team, :away_team, :match_date, :league_key,
+                    :model_name, :model_version, :run_kind, :run_id,
+                    :pred_home_win, :pred_draw, :pred_away_win,
+                    :pred_home_goals, :pred_away_goals, :actual_winner, :correct, :created_at
+                )
+                """
+            ),
+            row,
+        )
+
+
+def test_prediction_query_isolates_scope_and_selects_latest_duplicate(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "mixed.db")
+    _insert(engine, pred_home_win=0.41, created_at="2026-07-01T00:00:00+00:00")
+    _insert(engine, pred_home_win=0.61, run_id="rerun", created_at="2026-07-02T00:00:00+00:00")
+    _insert(engine, model_version="4.0.0", pred_home_win=0.71)
+    _insert(engine, run_kind="backtest", pred_home_win=0.21)
+    _insert(engine, run_kind="demo", model_name="synthetic-demo-model", model_version="fixture-v1")
+
+    rows = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0"),
+        evaluated=False,
+    )
+
+    assert len(rows) == 1
+    assert rows.iloc[0]["pred_home_win"] == pytest.approx(0.61)
+    assert rows.iloc[0]["run_id"] == "rerun"
+    assert set(rows["run_kind"]) == {"live"}
+    assert set(rows["model_version"]) == {"3.0.0"}
+
+
+def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "metrics.db")
+    _insert(engine, actual_winner="HOME_TEAM", correct=True)
+    _insert(engine, match_id=2, run_kind="backtest", actual_winner="AWAY_TEAM", correct=False)
+    _insert(
+        engine,
+        match_id=3,
+        run_kind="demo",
+        model_name="synthetic-demo-model",
+        model_version="fixture-v1",
+        actual_winner="DRAW",
+        correct=False,
+    )
+
+    metrics = load_prediction_metrics(
+        engine, PredictionScope("live", "temporal-stacked-xgboost", "3.0.0")
+    )
+
+    assert metrics["sample_count"] == 1
+    assert metrics["correct_count"] == 1
+    assert metrics["accuracy"] == 1.0
+    assert metrics["evaluation_start"] == "2026-08-01T15:00:00+00:00"
+    assert metrics["evaluation_end"] == "2026-08-01T15:00:00+00:00"
+
+
+def test_performance_series_is_chronological_before_rolling_calculation() -> None:
+    rows = pd.DataFrame(
+        {
+            "match_date": [
+                "2026-01-03T15:00:00+00:00",
+                "2026-01-01T15:00:00+00:00",
+                "2026-01-02T15:00:00+00:00",
+            ],
+            "correct": [True, True, False],
+        }
+    )
+
+    result = prepare_performance_series(rows, rolling_window=2)
+
+    assert result["match_date"].dt.strftime("%Y-%m-%d").tolist() == [
+        "2026-01-01",
+        "2026-01-02",
+        "2026-01-03",
+    ]
+    assert result["cumulative_accuracy"].tolist() == pytest.approx([1.0, 0.5, 2 / 3])
+    assert result["rolling_accuracy"].tolist() == pytest.approx([1.0, 0.5, 0.5])
+
+
+def test_optional_expected_goals_have_human_readable_fallback() -> None:
+    assert format_expected_goals(None, None) == "Not available"
+    assert format_expected_goals(1.234, 0.876) == "1.2–0.9"
+
+
+def test_available_teams_uses_plain_values_without_dataframe_reindexing() -> None:
+    frame = pd.DataFrame({"home_team": ["Zulu", "Alpha"], "away_team": ["Alpha", None]})
+
+    assert available_teams(frame) == ["Alpha", "Zulu"]
+
+
+def test_demo_banner_forbids_performance_interpretation() -> None:
+    banner = scope_banner(PredictionScope("demo", "synthetic-demo-model", "fixture-v1"), 4)
+
+    assert banner == (
+        "SYNTHETIC DEMO · Fictional teams and hand-authored probabilities for interface "
+        "testing. Do not interpret these numbers as model performance."
+    )
+
+
+def test_dashboard_uses_demo_database_only_when_default_has_no_predictions(tmp_path: Path) -> None:
+    primary = _engine(tmp_path / "primary.db")
+    demo = _engine(tmp_path / "demo.db")
+    _insert(
+        demo,
+        run_kind="demo",
+        model_name="synthetic-demo-model",
+        model_version="fixture-v1",
+    )
+
+    assert resolve_dashboard_database_url(None, str(primary.url), str(demo.url)) == str(demo.url)
+
+    _insert(primary)
+    assert resolve_dashboard_database_url(None, str(primary.url), str(demo.url)) == str(primary.url)
+    assert (
+        resolve_dashboard_database_url("sqlite:///explicit.db", str(primary.url), str(demo.url))
+        == "sqlite:///explicit.db"
+    )
+
+
+def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
+    metadata = {
+        "schema_version": "1",
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "3.0.0",
+        "created_at": "2026-07-01T00:00:00+00:00",
+        "training_cutoff": "2025-01-01T00:00:00+00:00",
+        "label_order": ["AWAY", "DRAW", "HOME"],
+        "split_boundaries": {
+            "test_start": "2025-02-01T00:00:00+00:00",
+            "test_end": "2025-03-01T00:00:00+00:00",
+        },
+        "holdout_row_key_hash": "abc123",
+        "calibration_method": "sigmoid",
+        "metrics": {
+            "sample_count": 30,
+            "class_support": [8, 7, 15],
+            "accuracy": 0.6,
+            "log_loss": 0.91,
+            "multiclass_brier": 0.52,
+            "majority_accuracy": 0.5,
+            "prior_log_loss": 1.02,
+            "prior_multiclass_brier": 0.61,
+            "calibration": {
+                "classwise_ece": {"AWAY": 0.08, "DRAW": 0.12, "HOME": 0.05},
+                "maximum_ece": 0.12,
+            },
+            "uncalibrated": {
+                "log_loss": 0.98,
+                "multiclass_brier": 0.58,
+                "calibration": {"maximum_ece": 0.16},
+            },
+        },
+    }
+
+    report = build_holdout_report(metadata)
+
+    assert report["sample_count"] == 30
+    assert report["evaluation_window"] == "2025-02-01 to 2025-03-01"
+    assert report["class_support"] == {"Away": 8, "Draw": 7, "Home": 15}
+    assert report["accuracy"] == pytest.approx(0.6)
+    assert report["log_loss"] == pytest.approx(0.91)
+    assert report["multiclass_brier"] == pytest.approx(0.52)
+    assert report["majority_accuracy"] == pytest.approx(0.5)
+    assert report["prior_log_loss"] == pytest.approx(1.02)
+    assert report["prior_multiclass_brier"] == pytest.approx(0.61)
+    assert report["maximum_ece"] == pytest.approx(0.12)
+    assert report["uncalibrated_log_loss"] == pytest.approx(0.98)
+    assert report["uncalibrated_multiclass_brier"] == pytest.approx(0.58)
+    assert report["uncalibrated_maximum_ece"] == pytest.approx(0.16)
+    assert report["coverage"] == "Coverage metadata unavailable"
