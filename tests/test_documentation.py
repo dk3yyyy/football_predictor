@@ -30,8 +30,9 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "At least 80 finished matches" in readme
     assert "all three outcome classes" in readme
     assert "no credentials or network access" in readme.lower()
-    assert "trainer writes only the versioned model bundle" in readme
+    assert "trainer writes only versioned model artifacts" in readme
     assert "training command itself does not create them" in readme
+    assert "training otherwise exits unsuccessfully without creating a bundle" in readme
     assert "T --> R" not in readme
 
 

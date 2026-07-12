@@ -5,18 +5,50 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.pipeline import Pipeline
 
+import models.train as train_module
+from models.predict import get_predictions
 from models.train import (
     MODEL_FEATURES,
     ModelBundle,
     calibrate_prefit,
     chronological_split,
     compute_classification_metrics,
+    freeze_chronological_split,
     generate_goal_oof_predictions,
     load_model_bundle,
     save_model_bundle,
 )
+
+
+class RecordingLinearRegression(LinearRegression):
+    fit_inputs: list[np.ndarray] = []
+    predict_inputs: list[np.ndarray] = []
+
+    def fit(self, X, y, sample_weight=None):
+        self.observed_fit_input_ = np.asarray(X).copy()
+        self.observed_predict_inputs_: list[np.ndarray] = []
+        type(self).fit_inputs.append(self.observed_fit_input_)
+        return super().fit(X, y, sample_weight=sample_weight)
+
+    def predict(self, X):
+        observed = np.asarray(X).copy()
+        self.observed_predict_inputs_.append(observed)
+        type(self).predict_inputs.append(observed)
+        return super().predict(X)
+
+
+class RecordingLogisticRegression(LogisticRegression):
+    fit_inputs: list[np.ndarray] = []
+    fit_targets: list[np.ndarray] = []
+
+    def fit(self, X, y, sample_weight=None):
+        type(self).fit_inputs.append(np.asarray(X).copy())
+        type(self).fit_targets.append(np.asarray(y).copy())
+        return super().fit(X, y, sample_weight=sample_weight)
 
 
 def _timeline(size: int = 30) -> pd.DataFrame:
@@ -27,6 +59,22 @@ def _timeline(size: int = 30) -> pd.DataFrame:
             "value": np.arange(size, dtype=float),
         }
     )
+
+
+def _training_frame(size: int = 90) -> pd.DataFrame:
+    index = np.arange(size, dtype=float)
+    frame = pd.DataFrame(
+        {
+            "row_key": [f"synthetic:{position}" for position in range(size)],
+            "utc_date": pd.date_range("2024-01-01", periods=size, freq="D", tz="UTC"),
+            "winner": np.array(["AWAY_TEAM", "DRAW", "HOME_TEAM"])[np.arange(size) % 3],
+            "home_goals_ft": np.array([0.0, 1.0, 2.0])[np.arange(size) % 3],
+            "away_goals_ft": np.array([2.0, 1.0, 0.0])[np.arange(size) % 3],
+        }
+    )
+    for offset, feature in enumerate(MODEL_FEATURES):
+        frame[feature] = index + offset / 100.0
+    return frame
 
 
 def test_chronological_split_is_strict_disjoint_and_holdout_hash_is_stable() -> None:
@@ -41,6 +89,104 @@ def test_chronological_split_is_strict_disjoint_and_holdout_hash_is_stable() -> 
     assert split.calibration["utc_date"].max() < split.test["utc_date"].min()
     repeated = chronological_split(frame.iloc[::-1], train_fraction=0.6, calibration_fraction=0.2)
     assert split.holdout_hash == repeated.holdout_hash
+
+
+def test_frozen_split_reuses_exact_manifest_when_future_rows_are_appended(tmp_path: Path) -> None:
+    frame = _timeline()
+    contract_path = tmp_path / "holdout.json"
+    original = freeze_chronological_split(
+        frame,
+        contract_path=contract_path,
+        evaluation_version="evaluation-v1",
+        train_fraction=0.6,
+        calibration_fraction=0.2,
+    )
+    appended = pd.concat(
+        [
+            frame,
+            pd.DataFrame(
+                {
+                    "row_key": ["test:future"],
+                    "utc_date": [pd.Timestamp("2025-01-01", tz="UTC")],
+                    "value": [999.0],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+
+    repeated = freeze_chronological_split(
+        appended.sample(frac=1, random_state=11),
+        contract_path=contract_path,
+        evaluation_version="evaluation-v1",
+        train_fraction=0.6,
+        calibration_fraction=0.2,
+    )
+
+    assert repeated.train["row_key"].tolist() == original.train["row_key"].tolist()
+    assert repeated.calibration["row_key"].tolist() == original.calibration["row_key"].tolist()
+    assert repeated.test["row_key"].tolist() == original.test["row_key"].tolist()
+    assert repeated.holdout_hash == original.holdout_hash
+
+
+def test_frozen_split_fails_closed_for_historical_or_holdout_mutation(tmp_path: Path) -> None:
+    frame = _timeline()
+    contract_path = tmp_path / "holdout.json"
+    split = freeze_chronological_split(
+        frame,
+        contract_path=contract_path,
+        evaluation_version="evaluation-v1",
+    )
+
+    changed_holdout = frame.copy()
+    changed_holdout.loc[changed_holdout["row_key"].eq(split.test.iloc[0]["row_key"]), "value"] = -1
+    with pytest.raises(ValueError, match="frozen holdout content"):
+        freeze_chronological_split(
+            changed_holdout,
+            contract_path=contract_path,
+            evaluation_version="evaluation-v1",
+        )
+
+    inserted_history = pd.concat(
+        [
+            frame,
+            pd.DataFrame(
+                {
+                    "row_key": ["test:inserted"],
+                    "utc_date": [frame.iloc[5]["utc_date"] + pd.Timedelta(hours=1)],
+                    "value": [5.5],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+    with pytest.raises(ValueError, match="historical rows outside its manifest"):
+        freeze_chronological_split(
+            inserted_history,
+            contract_path=contract_path,
+            evaluation_version="evaluation-v1",
+        )
+
+
+def test_frozen_split_requires_explicit_evaluation_rotation(tmp_path: Path) -> None:
+    contract_path = tmp_path / "holdout.json"
+    freeze_chronological_split(
+        _timeline(), contract_path=contract_path, evaluation_version="evaluation-v1"
+    )
+
+    with pytest.raises(ValueError, match="evaluation version"):
+        freeze_chronological_split(
+            _timeline(36), contract_path=contract_path, evaluation_version="evaluation-v2"
+        )
+
+    rotated = freeze_chronological_split(
+        _timeline(36),
+        contract_path=contract_path,
+        evaluation_version="evaluation-v2",
+        allow_new_evaluation=True,
+    )
+
+    assert rotated.test["row_key"].iloc[-1] == "test:35"
 
 
 def test_goal_oof_predictions_record_strict_temporal_provenance() -> None:
@@ -67,16 +213,50 @@ def test_goal_oof_predictions_record_strict_temporal_provenance() -> None:
     assert all(fold["max_train_time"] < fold["min_validation_time"] for fold in folds)
 
 
+def test_goal_oof_estimators_fit_only_strictly_earlier_rows() -> None:
+    frame = _timeline(24)
+    instances: list[RecordingLinearRegression] = []
+
+    def estimator_factory() -> RecordingLinearRegression:
+        estimator = RecordingLinearRegression()
+        instances.append(estimator)
+        return estimator
+
+    generate_goal_oof_predictions(
+        frame[["value"]],
+        frame["value"] * 0.1 + 1,
+        frame["value"] * 0.05,
+        frame["utc_date"],
+        frame["row_key"],
+        estimator_factory=estimator_factory,
+        n_splits=4,
+        min_train_rows=8,
+    )
+
+    assert instances
+    for estimator in instances:
+        assert estimator.observed_predict_inputs_
+        assert (
+            estimator.observed_fit_input_[:, 0].max()
+            < estimator.observed_predict_inputs_[0][:, 0].min()
+        )
+
+
 def test_calibration_does_not_refit_the_base_classifier() -> None:
     X_train = np.arange(90, dtype=float).reshape(30, 3)
     y_train = np.array([0, 1, 2] * 10)
     X_cal = np.arange(90, 180, dtype=float).reshape(30, 3)
     y_cal = np.array([0, 1, 2] * 10)
-    classifier = LogisticRegression(random_state=42, max_iter=500).fit(X_train, y_train)
+    RecordingLogisticRegression.fit_inputs.clear()
+    RecordingLogisticRegression.fit_targets.clear()
+    classifier = RecordingLogisticRegression(random_state=42, max_iter=500).fit(X_train, y_train)
     coefficients = classifier.coef_.copy()
 
     calibrated = calibrate_prefit(classifier, X_cal, y_cal)
 
+    assert len(RecordingLogisticRegression.fit_inputs) == 1
+    np.testing.assert_array_equal(RecordingLogisticRegression.fit_inputs[0], X_train)
+    np.testing.assert_array_equal(RecordingLogisticRegression.fit_targets[0], y_train)
     np.testing.assert_array_equal(classifier.coef_, coefficients)
     assert calibrated.predict_proba(X_cal).shape == (30, 3)
 
@@ -94,6 +274,128 @@ def test_metrics_include_proper_scores_calibration_and_train_only_baselines() ->
     assert metrics["majority_accuracy"] == pytest.approx(1 / 3)
     assert metrics["sample_count"] == 3
     assert set(metrics["calibration"]["classwise_ece"]) == {"AWAY", "DRAW", "HOME"}
+
+    expected_log_loss = -float(np.log(probabilities[np.arange(len(y_test)), y_test]).mean())
+    priors = np.bincount(y_train, minlength=3) / len(y_train)
+    prior_probabilities = np.tile(priors, (len(y_test), 1))
+    truth = np.eye(3)[y_test]
+    expected_brier = float(np.square(probabilities - truth).sum(axis=1).mean())
+    expected_prior_log_loss = -float(np.log(priors[y_test]).mean())
+    expected_prior_brier = float(np.square(prior_probabilities - truth).sum(axis=1).mean())
+    expected_ece: dict[str, float] = {}
+    edges = np.linspace(0.0, 1.0, 4)
+    for class_id, class_name in enumerate(["AWAY", "DRAW", "HOME"]):
+        class_truth = (y_test == class_id).astype(float)
+        confidence = probabilities[:, class_id]
+        total = 0.0
+        for lower, upper in zip(edges[:-1], edges[1:], strict=True):
+            members = (confidence >= lower) & (
+                (confidence <= upper) if upper == 1.0 else (confidence < upper)
+            )
+            if members.any():
+                total += float(members.mean()) * abs(
+                    float(class_truth[members].mean() - confidence[members].mean())
+                )
+        expected_ece[class_name] = total
+
+    assert metrics["log_loss"] == pytest.approx(expected_log_loss)
+    assert metrics["multiclass_brier"] == pytest.approx(expected_brier)
+    assert metrics["prior_log_loss"] == pytest.approx(expected_prior_log_loss)
+    assert metrics["prior_multiclass_brier"] == pytest.approx(expected_prior_brier)
+    assert metrics["calibration"]["classwise_ece"] == pytest.approx(expected_ece)
+    assert metrics["calibration"]["maximum_ece"] == pytest.approx(max(expected_ece.values()))
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning"
+)
+def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = _training_frame(120)
+
+    class TrainingPipeline:
+        def build_dataset(self) -> pd.DataFrame:
+            return frame.copy()
+
+    class FixturePipeline:
+        def build_fixtures_predict_set(self, max_matches: int = 1) -> pd.DataFrame:
+            fixture = _training_frame(1)
+            fixture["match_id"] = 999
+            fixture["home_team_name"] = "Future Home"
+            fixture["away_team_name"] = "Future Away"
+            fixture["utc_date"] = pd.Timestamp("2026-01-01", tz="UTC")
+            fixture["league_key"] = "synthetic"
+            return fixture.head(max_matches)
+
+    RecordingLinearRegression.fit_inputs.clear()
+    RecordingLinearRegression.predict_inputs.clear()
+    RecordingLogisticRegression.fit_inputs.clear()
+    RecordingLogisticRegression.fit_targets.clear()
+    monkeypatch.setattr(
+        train_module,
+        "_goal_estimator",
+        lambda: Pipeline(
+            [("imputer", SimpleImputer(strategy="median")), ("model", RecordingLinearRegression())]
+        ),
+    )
+    monkeypatch.setattr(
+        train_module,
+        "_classifier",
+        lambda: Pipeline(
+            [
+                ("imputer", SimpleImputer(strategy="median")),
+                ("model", RecordingLogisticRegression(random_state=42, max_iter=1000)),
+            ]
+        ),
+    )
+
+    first_artifact = tmp_path / "first.joblib"
+    first_contract = tmp_path / "first.holdout.json"
+    first = train_module.train_outcome_model(
+        artifact_path=first_artifact,
+        holdout_contract_path=first_contract,
+        pipeline=TrainingPipeline(),
+    )
+
+    assert first is not None
+    assert first_contract.exists()
+    loaded = load_model_bundle(first_artifact)
+    assert loaded.feature_names == MODEL_FEATURES
+    assert loaded.outcome_feature_names == first.outcome_feature_names
+    assert len(RecordingLogisticRegression.fit_inputs) == 1
+    classifier_row_ids = RecordingLogisticRegression.fit_inputs[0][:, 0]
+    assert classifier_row_ids.tolist() == pytest.approx(list(range(28, 84)))
+    assert all(
+        set(fit[:, 0]).issubset(set(range(84))) for fit in RecordingLinearRegression.fit_inputs
+    )
+
+    first_predictions = get_predictions(
+        bundle=loaded, pipeline=FixturePipeline(), persist=False, max_matches=1
+    )
+    assert len(first_predictions) == 1
+    assert sum(
+        first_predictions[0][name] for name in ("pred_away_win", "pred_draw", "pred_home_win")
+    ) == pytest.approx(1.0)
+
+    second_artifact = tmp_path / "second.joblib"
+    second = train_module.train_outcome_model(
+        artifact_path=second_artifact,
+        holdout_contract_path=tmp_path / "second.holdout.json",
+        pipeline=TrainingPipeline(),
+    )
+    assert second is not None
+    second_predictions = get_predictions(
+        bundle=load_model_bundle(second_artifact),
+        pipeline=FixturePipeline(),
+        persist=False,
+        max_matches=1,
+    )
+    for name in ("pred_away_win", "pred_draw", "pred_home_win"):
+        assert second_predictions[0][name] == pytest.approx(first_predictions[0][name])
+    assert second.metadata["holdout_row_key_hash"] == first.metadata["holdout_row_key_hash"]
+    assert second.metadata["holdout_content_hash"] == first.metadata["holdout_content_hash"]
+    assert second.metadata["metrics"] == first.metadata["metrics"]
 
 
 def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:
@@ -130,3 +432,9 @@ def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) ->
         invalid = valid.copy()
         invalid.iloc[0, 0] = np.inf
         loaded.validate_base_features(invalid)
+
+
+def test_training_cli_fails_when_no_bundle_is_created(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train_module, "train_outcome_model", lambda: None)
+
+    assert train_module.main() == 1

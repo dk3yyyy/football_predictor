@@ -49,7 +49,7 @@ flowchart LR
     X --> UI
 ```
 
-`run_kind` is the storage and reporting provenance boundary: `live`, `backtest`, `demo` and migration-only `legacy` rows are never combined in dashboard metrics. The current trainer writes only the versioned model bundle; it does not create stored backtest rows. The schema retains `backtest` for separately generated retrospective records, but the bundle—not those rows or prediction-log naming conventions—is the authoritative frozen holdout artifact.
+`run_kind` is the storage and reporting provenance boundary: `live`, `backtest`, `demo` and migration-only `legacy` rows are never combined in dashboard metrics. The current trainer writes only versioned model artifacts; it does not create stored backtest rows. The schema retains `backtest` for separately generated retrospective records, but the bundle and its holdout contract—not those rows or prediction-log naming conventions—are the authoritative frozen evaluation artifacts.
 
 ## Offline interface demo
 
@@ -101,11 +101,11 @@ uv run --locked python -m models.train
 uv run --locked python seed_accuracy.py
 ```
 
-Inspect the backfill logs and database coverage before training; `backfill.py` catches per-source failures and partial collection is possible. At least 80 finished matches are required; training otherwise exits without creating a bundle. The chronological calibration window must contain all three outcome classes. Other data-shape or split failures also stop training rather than producing a misleading artifact.
+Inspect the backfill logs and database coverage before training; `backfill.py` catches per-source failures and partial collection is possible. At least 80 finished matches are required; training otherwise exits unsuccessfully without creating a bundle. The chronological calibration window must contain all three outcome classes. Other data-shape or split failures also stop training rather than producing a misleading artifact.
 
-`models.train` writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` only after successful training. `seed_accuracy.py` requires that bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
+`models.train` freezes the first evaluation split in `models/model_bundle.holdout.json`, then writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` after successful training. The holdout contract records explicit train, calibration and test row-key manifests, chronological boundaries, and content hashes. Later rows after the frozen test window do not silently move the evaluation set; missing, changed or newly inserted historical rows fail closed. Creating a different holdout requires an intentional new evaluation version and `allow_new_evaluation=True` through the training API. `seed_accuracy.py` requires the bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
 
-The training artifact records model/schema versions, split boundaries and counts, holdout hash, label order, scores, baselines, calibration method and limitations. The current trainer does not bind source, competition and season coverage into bundle metadata, so the dashboard reports `Coverage metadata unavailable` rather than inferring it.
+The training artifact records model/schema/evaluation versions, split boundaries and counts, holdout row-key and content hashes, label order, scores, baselines, calibration method and limitations. The current trainer does not bind source, competition and season coverage into bundle metadata, so the dashboard reports `Coverage metadata unavailable` rather than inferring it.
 
 ### Backtesting is not live forecasting
 

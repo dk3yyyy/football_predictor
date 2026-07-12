@@ -66,6 +66,7 @@ pip-delete-this-directory.txt
 # Models
 models/*.joblib
 models/*.manifest.json
+models/*.holdout.json
 models/*.pkl
 models/*.pth
 models/*.h5

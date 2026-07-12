@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 MODELS_DIR = Path(__file__).resolve().parent
 MODEL_BUNDLE_PATH = MODELS_DIR / "model_bundle.joblib"
 MODEL_SCHEMA_VERSION = "1"
+HOLDOUT_CONTRACT_SCHEMA_VERSION = "1"
 MODEL_VERSION = "3.0.0"
 RANDOM_SEED = 42
 LABEL_ORDER = [0, 1, 2]
@@ -100,6 +101,18 @@ def _row_key_hash(keys: pd.Series) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _frame_content_hash(frame: pd.DataFrame) -> str:
+    """Hash ordered values and schema so frozen evaluation rows cannot drift silently."""
+    ordered_columns = sorted(frame.columns)
+    payload = frame[ordered_columns].to_json(
+        orient="records",
+        date_format="iso",
+        date_unit="ns",
+        double_precision=15,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def chronological_split(
     frame: pd.DataFrame,
     *,
@@ -144,6 +157,123 @@ def chronological_split(
     if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
         raise AssertionError("chronological split boundaries overlap")
     return TemporalSplit(train, calibration, test, _row_key_hash(test["row_key"]))
+
+
+def _holdout_contract(split: TemporalSplit, evaluation_version: str) -> dict[str, Any]:
+    manifest = pd.concat([split.train, split.calibration, split.test], ignore_index=True)
+    return {
+        "contract_schema_version": HOLDOUT_CONTRACT_SCHEMA_VERSION,
+        "evaluation_version": evaluation_version,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "boundaries": {
+            "train_end": split.train["utc_date"].max().isoformat(),
+            "calibration_start": split.calibration["utc_date"].min().isoformat(),
+            "calibration_end": split.calibration["utc_date"].max().isoformat(),
+            "test_start": split.test["utc_date"].min().isoformat(),
+            "test_end": split.test["utc_date"].max().isoformat(),
+        },
+        "row_keys": {
+            "train": split.train["row_key"].astype(str).tolist(),
+            "calibration": split.calibration["row_key"].astype(str).tolist(),
+            "test": split.test["row_key"].astype(str).tolist(),
+        },
+        "holdout_row_key_hash": split.holdout_hash,
+        "holdout_content_hash": _frame_content_hash(split.test),
+        "manifest_content_hash": _frame_content_hash(manifest),
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    temporary.replace(path)
+
+
+def _split_from_contract(frame: pd.DataFrame, contract: dict[str, Any]) -> TemporalSplit:
+    if contract.get("contract_schema_version") != HOLDOUT_CONTRACT_SCHEMA_VERSION:
+        raise ValueError("frozen holdout contract schema version is not supported")
+    row_keys = contract.get("row_keys")
+    boundaries = contract.get("boundaries")
+    if not isinstance(row_keys, dict) or not isinstance(boundaries, dict):
+        raise ValueError("frozen holdout contract is missing its manifest or boundaries")
+    try:
+        train_keys = [str(key) for key in row_keys["train"]]
+        calibration_keys = [str(key) for key in row_keys["calibration"]]
+        test_keys = [str(key) for key in row_keys["test"]]
+        test_end = pd.Timestamp(boundaries["test_end"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("frozen holdout contract is malformed") from exc
+
+    manifest_keys = train_keys + calibration_keys + test_keys
+    if len(set(manifest_keys)) != len(manifest_keys):
+        raise ValueError("frozen holdout contract row keys must be unique and disjoint")
+    ordered = frame.copy()
+    ordered["utc_date"] = pd.to_datetime(ordered["utc_date"], utc=True, errors="raise")
+    ordered["row_key"] = ordered["row_key"].astype(str)
+    ordered = ordered.sort_values(["utc_date", "row_key"], kind="mergesort").reset_index(drop=True)
+    if ordered["row_key"].duplicated().any():
+        raise ValueError("split row keys must be unique")
+    current_keys = set(ordered["row_key"])
+    missing = set(manifest_keys) - current_keys
+    if missing:
+        raise ValueError(f"frozen holdout manifest rows are missing: {sorted(missing)!r}")
+    historical_keys = set(ordered.loc[ordered["utc_date"] <= test_end, "row_key"])
+    unexpected = historical_keys - set(manifest_keys)
+    if unexpected:
+        raise ValueError(
+            "dataset contains historical rows outside its manifest; rotate the evaluation version "
+            f"explicitly to create a new holdout: {sorted(unexpected)!r}"
+        )
+
+    indexed = ordered.set_index("row_key", drop=False)
+    train = indexed.loc[train_keys].reset_index(drop=True)
+    calibration = indexed.loc[calibration_keys].reset_index(drop=True)
+    test = indexed.loc[test_keys].reset_index(drop=True)
+    holdout_hash = _row_key_hash(test["row_key"])
+    if holdout_hash != contract.get("holdout_row_key_hash"):
+        raise ValueError("frozen holdout row-key hash does not match its manifest")
+    if _frame_content_hash(test) != contract.get("holdout_content_hash"):
+        raise ValueError("frozen holdout content changed; rotate the evaluation version explicitly")
+    manifest = pd.concat([train, calibration, test], ignore_index=True)
+    if _frame_content_hash(manifest) != contract.get("manifest_content_hash"):
+        raise ValueError(
+            "frozen evaluation content changed; rotate the evaluation version explicitly"
+        )
+    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+        raise ValueError("frozen holdout contract boundaries are no longer chronological")
+    return TemporalSplit(train, calibration, test, holdout_hash)
+
+
+def freeze_chronological_split(
+    frame: pd.DataFrame,
+    *,
+    contract_path: str | Path,
+    evaluation_version: str,
+    allow_new_evaluation: bool = False,
+    train_fraction: float = 0.70,
+    calibration_fraction: float = 0.15,
+) -> TemporalSplit:
+    """Create or reuse an explicit split manifest, failing closed on evaluation drift."""
+    if not evaluation_version.strip():
+        raise ValueError("evaluation version must be non-empty")
+    destination = Path(contract_path)
+    if destination.exists() and not allow_new_evaluation:
+        contract = json.loads(destination.read_text())
+        if contract.get("evaluation_version") != evaluation_version:
+            raise ValueError(
+                "frozen holdout evaluation version differs; pass allow_new_evaluation=True "
+                "only for an intentional model/evaluation rotation"
+            )
+        return _split_from_contract(frame, contract)
+
+    split = chronological_split(
+        frame,
+        train_fraction=train_fraction,
+        calibration_fraction=calibration_fraction,
+    )
+    _write_json_atomic(destination, _holdout_contract(split, evaluation_version))
+    return split
 
 
 def _goal_estimator() -> Pipeline:
@@ -369,7 +499,12 @@ def _classifier() -> Pipeline:
 
 
 def train_outcome_model(
-    *, artifact_path: str | Path = MODEL_BUNDLE_PATH, pipeline: FeaturePipeline | None = None
+    *,
+    artifact_path: str | Path = MODEL_BUNDLE_PATH,
+    holdout_contract_path: str | Path | None = None,
+    evaluation_version: str = MODEL_VERSION,
+    allow_new_evaluation: bool = False,
+    pipeline: FeaturePipeline | None = None,
 ) -> ModelBundle | None:
     """Train, calibrate, evaluate, and persist one leakage-free stacked bundle."""
     frame = (pipeline or FeaturePipeline()).build_dataset()
@@ -377,7 +512,19 @@ def train_outcome_model(
         logger.warning("At least 80 finished matches are required; training skipped.")
         return None
     frame = frame.loc[frame["winner"].isin(LABEL_MAP)].copy()
-    split = chronological_split(frame)
+    artifact = Path(artifact_path)
+    contract_path = (
+        Path(holdout_contract_path)
+        if holdout_contract_path is not None
+        else artifact.with_suffix(".holdout.json")
+    )
+    split = freeze_chronological_split(
+        frame,
+        contract_path=contract_path,
+        evaluation_version=evaluation_version,
+        allow_new_evaluation=allow_new_evaluation,
+    )
+    holdout_contract = json.loads(contract_path.read_text())
     y_train = split.train["winner"].map(LABEL_MAP).astype(int)
     y_calibration = split.calibration["winner"].map(LABEL_MAP).astype(int)
     y_test = split.test["winner"].map(LABEL_MAP).astype(int)
@@ -420,6 +567,7 @@ def train_outcome_model(
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
         "model_version": MODEL_VERSION,
+        "evaluation_version": evaluation_version,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "training_cutoff": split.train["utc_date"].max().isoformat(),
         "feature_names": MODEL_FEATURES,
@@ -442,6 +590,8 @@ def train_outcome_model(
             "test": len(split.test),
         },
         "holdout_row_key_hash": split.holdout_hash,
+        "holdout_content_hash": holdout_contract["holdout_content_hash"],
+        "holdout_contract_schema_version": holdout_contract["contract_schema_version"],
         "oof_folds": fold_metadata,
         "metrics": metrics,
         "calibration_method": "sigmoid with sklearn FrozenEstimator",
@@ -475,6 +625,11 @@ def train_goals_model() -> ModelBundle | None:
     return train_outcome_model()
 
 
+def main() -> int:
+    """Run training and fail the CLI when no deployable bundle is produced."""
+    return 0 if train_outcome_model() is not None else 1
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    train_outcome_model()
+    raise SystemExit(main())

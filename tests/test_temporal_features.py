@@ -103,6 +103,62 @@ def test_form_features_use_only_strictly_prior_matches() -> None:
     pd.testing.assert_frame_equal(before_future, after_future)
 
 
+def test_all_temporal_features_are_keyed_and_obey_as_of_invariants() -> None:
+    matches = _matches()
+    baseline = _feature_frame(matches)
+    raw_columns = set(_pipeline().canonicalize_matches(matches).columns)
+    feature_columns = sorted(set(baseline.columns) - raw_columns)
+
+    shuffled = _feature_frame(matches.sample(frac=1, random_state=23))
+    pd.testing.assert_frame_equal(
+        baseline.set_index("row_key")[feature_columns].sort_index(),
+        shuffled.set_index("row_key")[feature_columns].sort_index(),
+    )
+
+    for position, row in matches.iterrows():
+        changed = matches.copy()
+        replacement = (1, 1, "DRAW") if row["winner"] != "DRAW" else (3, 0, "HOME_TEAM")
+        changed.loc[position, ["home_goals_ft", "away_goals_ft", "winner"]] = replacement
+        changed_features = _feature_frame(changed)
+        key = f"test:{row['match_id']}"
+        pd.testing.assert_series_equal(
+            baseline.set_index("row_key").loc[key, feature_columns],
+            changed_features.set_index("row_key").loc[key, feature_columns],
+            check_names=False,
+        )
+
+    without_future = _feature_frame(matches.loc[matches["match_id"] <= 5])
+    pd.testing.assert_frame_equal(
+        baseline.loc[baseline["match_id"] <= 5].set_index("row_key")[feature_columns],
+        without_future.set_index("row_key")[feature_columns],
+    )
+
+    tied = matches.copy()
+    tied.loc[tied["match_id"].isin([1, 2]), "utc_date"] = "2024-01-01T15:00:00Z"
+    tied_baseline = _feature_frame(tied)
+    tied_changed = tied.copy()
+    tied_changed.loc[
+        tied_changed["match_id"] == 1, ["home_goals_ft", "away_goals_ft", "winner"]
+    ] = [
+        0,
+        2,
+        "AWAY_TEAM",
+    ]
+    tied_changed.loc[
+        tied_changed["match_id"] == 2, ["home_goals_ft", "away_goals_ft", "winner"]
+    ] = [
+        3,
+        0,
+        "HOME_TEAM",
+    ]
+    tied_after = _feature_frame(tied_changed)
+    tied_keys = ["test:1", "test:2"]
+    pd.testing.assert_frame_equal(
+        tied_baseline.set_index("row_key").loc[tied_keys, feature_columns],
+        tied_after.set_index("row_key").loc[tied_keys, feature_columns],
+    )
+
+
 def test_rest_and_venue_form_have_explicit_prior_history() -> None:
     featured = _feature_frame(_matches())
     match_three = featured.loc[featured["match_id"] == 3].iloc[0]
