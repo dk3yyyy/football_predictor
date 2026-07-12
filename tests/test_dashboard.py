@@ -10,11 +10,13 @@ from sqlalchemy import create_engine, text
 from streamlit.testing.v1 import AppTest
 
 from dashboard.helpers import (
+    METRIC_EXPLANATIONS,
     PredictionScope,
     available_teams,
     build_holdout_report,
     evaluation_status,
     format_expected_goals,
+    format_utc,
     load_prediction_metrics,
     load_prediction_rows,
     overview_metric_cards,
@@ -119,6 +121,49 @@ def test_prediction_query_isolates_scope_and_selects_latest_duplicate(tmp_path: 
     assert set(rows["model_version"]) == {"3.0.0"}
 
 
+def test_prediction_query_filters_after_selecting_latest_duplicate(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "duplicate-status.db")
+    _insert(
+        engine,
+        actual_winner="HOME_TEAM",
+        correct=True,
+        created_at="2026-07-01T00:00:00+00:00",
+    )
+    _insert(
+        engine,
+        run_id="latest-rerun",
+        actual_winner=None,
+        correct=None,
+        created_at="2026-07-02T00:00:00+00:00",
+    )
+
+    evaluated = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0"),
+        evaluated=True,
+    )
+
+    assert evaluated.empty
+
+
+def test_prediction_query_uses_row_id_to_select_duplicate_when_timestamps_match(
+    tmp_path: Path,
+) -> None:
+    engine = _engine(tmp_path / "duplicate-tie.db")
+    _insert(engine, pred_home_win=0.41)
+    _insert(engine, run_id="later-id", pred_home_win=0.61)
+
+    rows = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0"),
+        evaluated=False,
+    )
+
+    assert len(rows) == 1
+    assert rows.iloc[0]["run_id"] == "later-id"
+    assert rows.iloc[0]["pred_home_win"] == pytest.approx(0.61)
+
+
 def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Path) -> None:
     engine = _engine(tmp_path / "metrics.db")
     _insert(engine, actual_winner="HOME_TEAM", correct=True)
@@ -144,6 +189,23 @@ def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Pa
     assert metrics["evaluation_end"] == "2026-08-01T15:00:00+00:00"
 
 
+def test_empty_scope_metrics_are_explicitly_unavailable(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "empty-metrics.db")
+
+    metrics = load_prediction_metrics(
+        engine, PredictionScope("live", "temporal-stacked-xgboost", "3.0.0")
+    )
+
+    assert metrics == {
+        "sample_count": 0,
+        "correct_count": 0,
+        "accuracy": None,
+        "evaluation_start": None,
+        "evaluation_end": None,
+        "latest_prediction_at": None,
+    }
+
+
 def test_performance_series_is_chronological_before_rolling_calculation() -> None:
     rows = pd.DataFrame(
         {
@@ -167,9 +229,48 @@ def test_performance_series_is_chronological_before_rolling_calculation() -> Non
     assert result["rolling_accuracy"].tolist() == pytest.approx([1.0, 0.5, 0.5])
 
 
+def test_performance_series_uses_row_id_to_break_equal_kickoff_times() -> None:
+    rows = pd.DataFrame(
+        {
+            "id": [2, 1, 3],
+            "match_date": [
+                "2026-01-01T15:00:00+00:00",
+                "2026-01-01T15:00:00+00:00",
+                "2026-01-02T15:00:00+00:00",
+            ],
+            "correct": [False, True, True],
+        }
+    )
+
+    result = prepare_performance_series(rows, rolling_window=2)
+
+    assert result["id"].tolist() == [1, 2, 3]
+    assert result["rolling_accuracy"].tolist() == pytest.approx([1.0, 0.5, 0.5])
+
+
+def test_performance_series_drops_malformed_dates_without_inventing_results() -> None:
+    rows = pd.DataFrame({"match_date": [None, "not-a-date"], "correct": [True, False]})
+
+    result = prepare_performance_series(rows)
+
+    assert result.empty
+    assert list(result.columns) == [
+        "match_date",
+        "correct",
+        "correct_int",
+        "cumulative_accuracy",
+        "rolling_accuracy",
+    ]
+
+
 def test_optional_expected_goals_have_human_readable_fallback() -> None:
     assert format_expected_goals(None, None) == "Not available"
+    assert format_expected_goals("invalid", 0.876) == "Not available"
     assert format_expected_goals(1.234, 0.876) == "1.2–0.9"
+
+
+def test_malformed_timestamp_has_human_readable_fallback() -> None:
+    assert format_utc("not-a-date") == "Not available"
 
 
 @pytest.mark.parametrize(
@@ -289,6 +390,25 @@ def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
     assert report["uncalibrated_multiclass_brier"] == pytest.approx(0.58)
     assert report["uncalibrated_maximum_ece"] == pytest.approx(0.16)
     assert report["coverage"] == "Coverage metadata unavailable"
+
+
+def test_holdout_report_does_not_fabricate_unavailable_metrics() -> None:
+    report = build_holdout_report({})
+
+    assert report["sample_count"] is None
+    assert report["accuracy"] is None
+    assert report["log_loss"] is None
+    assert report["multiclass_brier"] is None
+    assert report["majority_accuracy"] is None
+    assert report["class_support"] == {}
+    assert report["evaluation_window"] == "Not available to Not available"
+
+
+def test_majority_baseline_is_described_as_data_dependent_not_random() -> None:
+    explanation = METRIC_EXPLANATIONS["Majority baseline"]
+
+    assert explanation == "Always predicts the most common outcome in the training window."
+    assert "random" not in explanation.lower()
 
 
 def test_evaluation_ignores_demo_selector_and_uses_backtest_context(

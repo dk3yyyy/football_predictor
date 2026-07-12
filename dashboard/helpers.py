@@ -138,11 +138,11 @@ def load_prediction_rows(
             WHERE run_kind = :run_kind
               AND model_name = :model_name
               AND model_version = :model_version
-              {evaluation_filter}
-              {date_filter}
         ), selected AS (
             SELECT * FROM ranked
             WHERE row_number = 1
+              {evaluation_filter}
+              {date_filter}
             ORDER BY datetime(match_date) {direction}, id {direction}
             {limit_clause}
         )
@@ -204,7 +204,8 @@ def prepare_performance_series(frame: pd.DataFrame, rolling_window: int = 20) ->
     """Calculate expanding and rolling accuracy only after UTC chronological sorting."""
     result = frame.copy()
     result["match_date"] = pd.to_datetime(result["match_date"], utc=True, errors="coerce")
-    result = result.dropna(subset=["match_date"]).sort_values(["match_date"], kind="stable")
+    sort_columns = ["match_date"] + (["id"] if "id" in result else [])
+    result = result.dropna(subset=["match_date"]).sort_values(sort_columns, kind="stable")
     result["correct_int"] = pd.to_numeric(result["correct"], errors="coerce").fillna(0).astype(int)
     result["cumulative_accuracy"] = result["correct_int"].expanding().mean()
     result["rolling_accuracy"] = result["correct_int"].rolling(rolling_window, min_periods=1).mean()

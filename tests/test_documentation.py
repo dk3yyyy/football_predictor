@@ -35,6 +35,38 @@ def test_documented_make_commands_exist() -> None:
     assert documented <= _make_targets()
 
 
+def test_documented_project_layout_paths_exist() -> None:
+    expected_paths = {
+        "api",
+        "dashboard",
+        "config",
+        "db",
+        "features",
+        "models",
+        "scrapers",
+        "tests",
+        "backfill.py",
+        "seed_accuracy.py",
+    }
+
+    assert all((ROOT / path).exists() for path in expected_paths)
+
+
+def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:
+    expected_files = {
+        "backfill.py",
+        "seed_accuracy.py",
+        "dashboard/app.py",
+        "api/main.py",
+        "models/train.py",
+        "db/migrations.py",
+        "db/demo_data.py",
+        "scheduler.py",
+    }
+
+    assert all((ROOT / path).is_file() for path in expected_files)
+
+
 def test_canonical_type_gate_includes_dashboard() -> None:
     makefile = (ROOT / "Makefile").read_text()
 
