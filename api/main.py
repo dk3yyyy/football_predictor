@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from api.validation import GenerationParameters, MetricsParameters, UpcomingPredictionParameters
 from db.database import LIVE_PREDICTION_CHRONOLOGY_SQL, Database
 from db.demo_data import demo_notice
-from db.migrations import HEAD_REVISION
+from db.migrations import HEAD_REVISION, validate_schema_connection
 from models.predict import get_predictions
 
 logger = logging.getLogger(__name__)
@@ -151,6 +151,7 @@ def create_app(
                 revision = connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
+                validate_schema_connection(connection)
             if revision != HEAD_REVISION:
                 raise RuntimeError("schema revision does not match application head")
         except (SQLAlchemyError, RuntimeError) as exc:

@@ -143,7 +143,8 @@ class _Bundle:
         "model_name": "boundary-model",
         "model_version": "1.0",
         "training_cutoff": "2026-01-01T00:00:00+00:00",
-        "schema_version": "1",
+        "schema_version": "2",
+        "build_id": "b" * 64,
     }
 
     def validate_base_features(self, frame: pd.DataFrame) -> None:

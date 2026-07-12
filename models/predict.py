@@ -61,6 +61,7 @@ def get_predictions(
         feature_snapshot = X_full.iloc[position].to_dict()
         feature_snapshot["artifact_training_cutoff"] = metadata["training_cutoff"]
         feature_snapshot["artifact_schema_version"] = metadata["schema_version"]
+        feature_snapshot["artifact_build_id"] = metadata["build_id"]
         record = {
             "match_id": row["match_id"],
             "home_team": row["home_team_name"],
@@ -70,7 +71,10 @@ def get_predictions(
             "model_name": metadata["model_name"],
             "model_version": metadata["model_version"],
             "run_kind": "live",
-            "run_id": f"{metadata['model_name']}:{metadata['model_version']}",
+            "run_id": (
+                f"{metadata['model_name']}:{metadata['model_version']}:{metadata['build_id'][:12]}"
+            ),
+            "artifact_id": metadata["build_id"],
             "pred_away_win": float(probabilities[position][0]),
             "pred_draw": float(probabilities[position][1]),
             "pred_home_win": float(probabilities[position][2]),

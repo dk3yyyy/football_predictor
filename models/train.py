@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import platform
 import re
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,13 +30,26 @@ logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).resolve().parent
 MODEL_BUNDLE_PATH = MODELS_DIR / "model_bundle.joblib"
-MODEL_SCHEMA_VERSION = "1"
+MODEL_SCHEMA_VERSION = "2"
 HOLDOUT_CONTRACT_SCHEMA_VERSION = "1"
 MODEL_VERSION = "3.0.0"
 RANDOM_SEED = 42
 LABEL_ORDER = [0, 1, 2]
 LABEL_NAMES = ["AWAY", "DRAW", "HOME"]
 LABEL_MAP = {"AWAY_TEAM": 0, "DRAW": 1, "HOME_TEAM": 2}
+REQUIRED_PROVENANCE_FIELDS = frozenset(
+    {
+        "model_name",
+        "model_version",
+        "training_cutoff",
+        "build_id",
+        "code_revision",
+        "source_tree_hash",
+        "estimator_parameters",
+        "data_coverage",
+        "frozen_manifest_hash",
+    }
+)
 
 MODEL_FEATURES = [
     "home_rolling_points",
@@ -188,6 +203,13 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    temporary.replace(path)
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(content)
     temporary.replace(path)
 
 
@@ -475,21 +497,57 @@ def compute_classification_metrics(
     }
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as artifact_file:
+        for chunk in iter(lambda: artifact_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_model_bundle_checksum(path: str | Path = MODEL_BUNDLE_PATH) -> str:
+    artifact = Path(path)
+    checksum_path = artifact.with_suffix(".sha256")
+    try:
+        expected = checksum_path.read_text().split()[0]
+    except (FileNotFoundError, IndexError) as exc:
+        raise ValueError("model bundle checksum sidecar is missing or malformed") from exc
+    if re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise ValueError("model bundle checksum sidecar is missing or malformed")
+    actual = _sha256_file(artifact)
+    if actual != expected:
+        raise ValueError("model bundle checksum verification failed")
+    return actual
+
+
 def save_model_bundle(bundle: ModelBundle, path: str | Path = MODEL_BUNDLE_PATH) -> Path:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, destination)
+    artifact_sha256 = _sha256_file(destination)
     manifest_path = destination.with_suffix(".manifest.json")
-    manifest_path.write_text(json.dumps(bundle.metadata, indent=2, default=str) + "\n")
+    manifest = {**bundle.metadata, "artifact_sha256": artifact_sha256}
+    _write_text_atomic(manifest_path, json.dumps(manifest, indent=2, default=str) + "\n")
+    _write_text_atomic(
+        destination.with_suffix(".sha256"),
+        f"{artifact_sha256}  {destination.name}\n",
+    )
     return destination
 
 
 def load_model_bundle(path: str | Path = MODEL_BUNDLE_PATH) -> ModelBundle:
-    bundle = joblib.load(Path(path))
+    artifact = Path(path)
+    verify_model_bundle_checksum(artifact)
+    bundle = joblib.load(artifact)
     if not isinstance(bundle, ModelBundle):
         raise ValueError("artifact is not a compatible ModelBundle")
     if bundle.metadata.get("schema_version") != MODEL_SCHEMA_VERSION:
         raise ValueError("model bundle schema version is not supported")
+    if missing := REQUIRED_PROVENANCE_FIELDS - bundle.metadata.keys():
+        raise ValueError(f"model bundle provenance is incomplete: {sorted(missing)}")
+    for field in ("build_id", "source_tree_hash", "frozen_manifest_hash"):
+        if re.fullmatch(r"[0-9a-f]{64}", str(bundle.metadata[field])) is None:
+            raise ValueError(f"model bundle provenance field {field} is malformed")
     return bundle
 
 
@@ -518,6 +576,90 @@ def _classifier() -> Pipeline:
         verbosity=0,
     )
     return Pipeline([("imputer", SimpleImputer(strategy="median")), ("model", estimator)])
+
+
+def _source_revision() -> str:
+    configured = os.getenv("FOOTBALL_SOURCE_REVISION", "").strip()
+    if configured:
+        return configured
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=MODELS_DIR.parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return "unavailable"
+    return result.stdout.strip() or "unavailable"
+
+
+def _source_tree_hash() -> str:
+    root = MODELS_DIR.parent
+    source_paths = [
+        path
+        for package in (
+            "api",
+            "config",
+            "dashboard",
+            "db",
+            "features",
+            "models",
+            "migrations",
+            "scrapers",
+        )
+        for path in (root / package).rglob("*.py")
+    ]
+    source_paths.extend(
+        path
+        for path in (root / "scheduler.py", root / "backfill.py", root / "seed_accuracy.py")
+        if path.is_file()
+    )
+    digest = hashlib.sha256()
+    for path in sorted(source_paths, key=lambda candidate: candidate.relative_to(root).as_posix()):
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _parameter_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_parameter_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _parameter_value(item) for key, item in sorted(value.items())}
+    return f"{type(value).__module__}.{type(value).__qualname__}"
+
+
+def _ordered_estimator_parameters(estimator: Any) -> list[dict[str, Any]]:
+    parameters = estimator.get_params(deep=True)
+    return [
+        {"name": name, "value": _parameter_value(parameters[name])} for name in sorted(parameters)
+    ]
+
+
+def _data_coverage(frame: pd.DataFrame) -> dict[str, Any]:
+    def values(*columns: str) -> list[str]:
+        for column in columns:
+            if column in frame:
+                resolved = sorted({str(value) for value in frame[column].dropna().tolist()})
+                if resolved:
+                    return resolved
+        return ["unavailable"]
+
+    timestamps = pd.to_datetime(frame["utc_date"], utc=True, errors="raise")
+    return {
+        "sources": values("source", "data_source"),
+        "competitions": values("competition_name", "league_key", "competition_id"),
+        "seasons": values("season"),
+        "start": timestamps.min().isoformat(),
+        "end": timestamps.max().isoformat(),
+    }
 
 
 def train_outcome_model(
@@ -586,12 +728,43 @@ def train_outcome_model(
         y_train, y_test, uncalibrated_probabilities
     )
 
+    code_revision = _source_revision()
+    source_tree_hash = _source_tree_hash()
+    estimator_parameters = {
+        "goal_model": _ordered_estimator_parameters(_goal_estimator()),
+        "outcome_model": _ordered_estimator_parameters(_classifier()),
+        "calibration": [
+            {"name": "method", "value": "sigmoid"},
+            {"name": "base_estimator", "value": "sklearn.frozen.FrozenEstimator"},
+        ],
+    }
+    data_coverage = _data_coverage(frame)
+    build_manifest = {
+        "schema_version": MODEL_SCHEMA_VERSION,
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": evaluation_version,
+        "trainer_version": MODEL_VERSION,
+        "code_revision": code_revision,
+        "source_tree_hash": source_tree_hash,
+        "feature_names": MODEL_FEATURES,
+        "outcome_feature_names": outcome_features,
+        "estimator_parameters": estimator_parameters,
+        "data_coverage": data_coverage,
+        "frozen_manifest_hash": holdout_contract["manifest_content_hash"],
+        "seed": RANDOM_SEED,
+    }
+    build_id = hashlib.sha256(
+        json.dumps(build_manifest, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     metadata: dict[str, Any] = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
         "model_version": evaluation_version,
         "trainer_version": MODEL_VERSION,
         "evaluation_version": evaluation_version,
+        "build_id": build_id,
+        "code_revision": code_revision,
+        "source_tree_hash": source_tree_hash,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "training_cutoff": split.train["utc_date"].max().isoformat(),
         "feature_names": MODEL_FEATURES,
@@ -615,7 +788,10 @@ def train_outcome_model(
         },
         "holdout_row_key_hash": split.holdout_hash,
         "holdout_content_hash": holdout_contract["holdout_content_hash"],
+        "frozen_manifest_hash": holdout_contract["manifest_content_hash"],
         "holdout_contract_schema_version": holdout_contract["contract_schema_version"],
+        "estimator_parameters": estimator_parameters,
+        "data_coverage": data_coverage,
         "oof_folds": fold_metadata,
         "metrics": metrics,
         "calibration_method": "sigmoid with sklearn FrozenEstimator",

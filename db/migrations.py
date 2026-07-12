@@ -8,11 +8,65 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 from config.settings import DATABASE_URL
+from db.database import metadata as application_metadata
 
-HEAD_REVISION = "0001_harden"
+HEAD_REVISION = "0002_artifact_identity"
+EXPECTED_COLUMNS = {
+    table_name: frozenset(column.name for column in table.columns)
+    for table_name, table in application_metadata.tables.items()
+}
+EXPECTED_UNIQUE_CONSTRAINTS = {
+    "matches": {"uq_match_source"},
+    "standings": {"uq_standing_snapshot"},
+    "teams": set(),
+    "xg_stats": {"uq_xg_snapshot"},
+    "odds": {"uq_odds_snapshot"},
+    "predictions_log": {"uq_prediction_identity"},
+}
+EXPECTED_CHECK_CONSTRAINTS = {
+    "predictions_log": {"ck_prediction_run_kind", "ck_prediction_actual_winner"}
+}
+
+
+def validate_schema_connection(connection) -> None:
+    """Reject a revision stamp that does not match the schema the application requires."""
+    inspector = inspect(connection)
+    errors: list[str] = []
+    tables = set(inspector.get_table_names())
+    required_tables = set(EXPECTED_COLUMNS) | {"alembic_version"}
+    if missing_tables := required_tables - tables:
+        errors.append(f"missing tables: {sorted(missing_tables)}")
+    for table_name, required_columns in EXPECTED_COLUMNS.items():
+        if table_name not in tables:
+            continue
+        columns = {column["name"] for column in inspector.get_columns(table_name)}
+        if missing_columns := required_columns - columns:
+            errors.append(f"{table_name} missing columns: {sorted(missing_columns)}")
+    for table_name, expected_names in EXPECTED_UNIQUE_CONSTRAINTS.items():
+        if table_name not in tables:
+            continue
+        actual_names = {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints(table_name)
+            if constraint.get("name")
+        }
+        if missing_names := expected_names - actual_names:
+            errors.append(f"{table_name} missing unique constraints: {sorted(missing_names)}")
+    for table_name, expected_names in EXPECTED_CHECK_CONSTRAINTS.items():
+        if table_name not in tables:
+            continue
+        actual_names = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints(table_name)
+            if constraint.get("name")
+        }
+        if missing_names := expected_names - actual_names:
+            errors.append(f"{table_name} missing check constraints: {sorted(missing_names)}")
+    if errors:
+        raise RuntimeError("schema compatibility validation failed: " + "; ".join(errors))
 
 
 def _prepare_sqlite_migration(url: str) -> None:
@@ -63,7 +117,14 @@ def migrate_database(url: str = DATABASE_URL) -> str:
     try:
         with engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-            return str(revision.scalar_one())
+            current_revision = str(revision.scalar_one())
+            if current_revision != HEAD_REVISION:
+                raise RuntimeError(
+                    f"schema compatibility validation failed: expected {HEAD_REVISION}, "
+                    f"found {current_revision}"
+                )
+            validate_schema_connection(connection)
+            return current_revision
     finally:
         engine.dispose()
 

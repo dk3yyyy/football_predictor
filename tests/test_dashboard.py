@@ -44,6 +44,7 @@ def _engine(path: Path):
                     model_version TEXT NOT NULL,
                     run_kind TEXT NOT NULL,
                     run_id TEXT NOT NULL,
+                    artifact_id TEXT NOT NULL,
                     pred_home_win FLOAT,
                     pred_draw FLOAT,
                     pred_away_win FLOAT,
@@ -70,6 +71,7 @@ def _insert(engine, **overrides: object) -> None:
         "model_version": "3.0.0",
         "run_kind": "live",
         "run_id": "run-1",
+        "artifact_id": "artifact-1",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -86,12 +88,12 @@ def _insert(engine, **overrides: object) -> None:
                 """
                 INSERT INTO predictions_log (
                     match_id, home_team, away_team, match_date, league_key,
-                    model_name, model_version, run_kind, run_id,
+                    model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win,
                     pred_home_goals, pred_away_goals, actual_winner, correct, created_at
                 ) VALUES (
                     :match_id, :home_team, :away_team, :match_date, :league_key,
-                    :model_name, :model_version, :run_kind, :run_id,
+                    :model_name, :model_version, :run_kind, :run_id, :artifact_id,
                     :pred_home_win, :pred_draw, :pred_away_win,
                     :pred_home_goals, :pred_away_goals, :actual_winner, :correct, :created_at
                 )
@@ -367,7 +369,7 @@ def test_dashboard_uses_demo_database_only_when_default_has_no_predictions(tmp_p
 
 def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
     metadata = {
-        "schema_version": "1",
+        "schema_version": "2",
         "model_name": "temporal-stacked-xgboost",
         "model_version": "3.0.0",
         "created_at": "2026-07-01T00:00:00+00:00",

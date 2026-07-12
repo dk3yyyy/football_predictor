@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from sqlalchemy import text
 
 from api.main import create_app
 from db.database import Database
-from db.migrations import migrate_database
+from db.migrations import HEAD_REVISION, migrate_database
 
 
 def _database(tmp_path: Path) -> Database:
@@ -46,6 +47,18 @@ def test_health_is_liveness_and_readiness_checks_schema(tmp_path: Path) -> None:
 
     missing = Database(f"sqlite:///{tmp_path / 'missing.db'}")
     response = _client(missing).get("/ready")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database is not ready."}
+
+
+def test_readiness_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> None:
+    database_path = tmp_path / "false-head-api.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        connection.execute("INSERT INTO alembic_version VALUES (?)", (HEAD_REVISION,))
+
+    response = _client(Database(f"sqlite:///{database_path}")).get("/ready")
+
     assert response.status_code == 503
     assert response.json() == {"detail": "Database is not ready."}
 
@@ -358,11 +371,11 @@ def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
                 ) VALUES (
                     99, '2026-01-01T15:00:00+00:00', 'model', '1', 'live',
-                    'post-kickoff', 0.6, 0.2, 0.2, 'HOME_TEAM', 1,
+                    'post-kickoff', 'post-kickoff', 0.6, 0.2, 0.2, 'HOME_TEAM', 1,
                     '2026-01-01T15:00:00+00:00'
                 )
                 """
@@ -382,11 +395,11 @@ def test_api_upcoming_excludes_historical_invalid_live_rows(tmp_path: Path) -> N
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win, created_at
                 ) VALUES (
                     100, '2099-01-01T15:00:00+00:00', 'model', '1', 'live',
-                    'invalid-created-at', 0.6, 0.2, 0.2, 'not-a-date'
+                    'invalid-created-at', 'invalid-created-at', 0.6, 0.2, 0.2, 'not-a-date'
                 )
                 """
             )

@@ -58,6 +58,11 @@ LIVE_PREDICTION_CHRONOLOGY_SQL = """(
 VALID_MATCH_OUTCOMES = {"HOME_TEAM", "DRAW", "AWAY_TEAM"}
 
 
+def _validate_actual_winner(actual_winner: str) -> None:
+    if actual_winner not in VALID_MATCH_OUTCOMES:
+        raise ValueError("actual_winner must be HOME_TEAM, DRAW, or AWAY_TEAM")
+
+
 def _utc_timestamp(value: object) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ValueError
@@ -74,8 +79,7 @@ def _derive_correctness(record: dict) -> None:
             raise ValueError("correct cannot be supplied without actual_winner")
         record["correct"] = None
         return
-    if actual_winner not in VALID_MATCH_OUTCOMES:
-        raise ValueError("actual_winner must be HOME_TEAM, DRAW, or AWAY_TEAM")
+    _validate_actual_winner(actual_winner)
     probability_fields = ("pred_home_win", "pred_draw", "pred_away_win")
     raw_probabilities = [record.get(field) for field in probability_fields]
     if any(value is None for value in raw_probabilities):
@@ -296,6 +300,7 @@ predictions_log = Table(
     Column("model_version", String(20), nullable=False),
     Column("run_kind", String(20), nullable=False),
     Column("run_id", String(100), nullable=False),
+    Column("artifact_id", String(100), nullable=False),
     Column("pred_home_win", Float),
     Column("pred_draw", Float),
     Column("pred_away_win", Float),
@@ -310,11 +315,16 @@ predictions_log = Table(
         "run_kind IN ('live', 'backtest', 'demo', 'legacy')",
         name="ck_prediction_run_kind",
     ),
+    CheckConstraint(
+        "actual_winner IS NULL OR actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')",
+        name="ck_prediction_actual_winner",
+    ),
     UniqueConstraint(
         "match_id",
         "model_name",
         "model_version",
         "run_kind",
+        "artifact_id",
         name="uq_prediction_identity",
     ),
 )
@@ -385,7 +395,18 @@ class Database:
 
     def _prepare_prediction(self, record: dict) -> dict:
         record = {**record}
-        required = ("match_id", "model_name", "model_version", "run_kind", "run_id")
+        record.setdefault(
+            "artifact_id",
+            f"legacy:{record.get('model_name', '')}:{record.get('model_version', '')}",
+        )
+        required = (
+            "match_id",
+            "model_name",
+            "model_version",
+            "run_kind",
+            "run_id",
+            "artifact_id",
+        )
         missing = [field for field in required if record.get(field) in (None, "")]
         if missing:
             raise ValueError(f"prediction identity is missing required fields: {missing}")
@@ -420,7 +441,13 @@ class Database:
         if not records:
             return []
         clean_records = [self._prepare_prediction(record) for record in records]
-        identity_fields = ("match_id", "model_name", "model_version", "run_kind")
+        identity_fields = (
+            "match_id",
+            "model_name",
+            "model_version",
+            "run_kind",
+            "artifact_id",
+        )
         prediction_ids: list[int] = []
         with self.engine.begin() as conn:
             for clean in clean_records:
@@ -451,6 +478,7 @@ class Database:
                           AND model_name = :model_name
                           AND model_version = :model_version
                           AND run_kind = :run_kind
+                          AND artifact_id = :artifact_id
                         """
                     ),
                     identity,
@@ -460,6 +488,7 @@ class Database:
 
     def update_prediction_result(self, prediction_id: int, actual_winner: str):
         """Fill in actual result after a match finishes."""
+        _validate_actual_winner(actual_winner)
         with self.engine.begin() as conn:
             pred = conn.execute(
                 text(
@@ -483,6 +512,7 @@ class Database:
 
     def update_predictions_for_match(self, match_id: int, actual_winner: str):
         """Batch update all predictions for a match with the actual result."""
+        _validate_actual_winner(actual_winner)
         with self.engine.begin() as conn:
             rows = conn.execute(
                 text(
@@ -577,6 +607,7 @@ class Database:
                   AND model_version = :model_version
                   AND run_kind = :run_kind
                   AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
+                  AND actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')
                   AND actual_winner IS NOT NULL
                   AND correct IS NOT NULL
             """),

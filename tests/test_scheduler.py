@@ -5,12 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
+import scheduler as scheduler_module
 from config import settings
 from scheduler import (
     JobExecutionError,
     JobResult,
     build_scheduler,
     job_fixtures,
+    job_results,
     job_squad_stats,
     on_job_error,
     run_job,
@@ -52,6 +54,11 @@ class PartialFixtureScraper(FixtureScraper):
         if league_key == "serie_a":
             raise RuntimeError("upstream timeout")
         return super().scrape_fixtures(league_key, days_ahead)
+
+
+class InvalidResultScraper:
+    def scrape_results(self, league_key: str, days_back: int) -> list[dict]:
+        return [{"match_id": 1, "winner": "CANCELLED"}]
 
 
 class PartialStatsScraper:
@@ -112,6 +119,25 @@ def test_fixture_job_raises_observable_partial_failure() -> None:
     assert caught.value.result.succeeded == 1
     assert caught.value.result.failed == 1
     assert caught.value.result.failures == ("serie_a",)
+
+
+def test_result_job_surfaces_invalid_upstream_outcomes(monkeypatch) -> None:
+    class RejectingDatabase(RecordingDatabase):
+        def update_predictions_for_match(self, match_id: int, actual_winner: str) -> None:
+            if actual_winner not in {"HOME_TEAM", "DRAW", "AWAY_TEAM"}:
+                raise ValueError("actual_winner is invalid")
+
+    monkeypatch.setattr(scheduler_module, "_backfill_match_details", lambda *_args: (0, ()))
+
+    with pytest.raises(JobExecutionError) as caught:
+        job_results(
+            RejectingDatabase(),
+            InvalidResultScraper(),
+            leagues={"premier_league": "PL"},
+        )
+
+    assert caught.value.result.failed == 1
+    assert caught.value.result.failures == ("premier_league",)
 
 
 def test_squad_stats_partial_failure_is_raised_with_result() -> None:

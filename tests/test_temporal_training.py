@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ import models.train as train_module
 from models.predict import get_predictions
 from models.train import (
     MODEL_FEATURES,
+    MODEL_SCHEMA_VERSION,
     ModelBundle,
     calibrate_prefit,
     chronological_split,
@@ -21,6 +23,7 @@ from models.train import (
     generate_goal_oof_predictions,
     load_model_bundle,
     save_model_bundle,
+    verify_model_bundle_checksum,
 )
 
 
@@ -497,14 +500,47 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
     assert first.metadata["model_version"] == "evaluation-v1"
     assert second.metadata["model_version"] == "evaluation-v2"
     assert first_predictions[0]["run_id"] != second_predictions[0]["run_id"]
+    assert first_predictions[0]["artifact_id"] == first.metadata["build_id"]
+    feature_snapshot = json.loads(first_predictions[0]["features_json"])
+    assert feature_snapshot["artifact_build_id"] == first.metadata["build_id"]
+    assert {
+        "build_id",
+        "code_revision",
+        "estimator_parameters",
+        "data_coverage",
+        "frozen_manifest_hash",
+    } <= first.metadata.keys()
+    assert len(first.metadata["build_id"]) == 64
+    assert first.metadata["frozen_manifest_hash"]
+    assert first.metadata["estimator_parameters"]["goal_model"]
+    assert first.metadata["estimator_parameters"]["outcome_model"]
+    assert set(first.metadata["data_coverage"]) == {
+        "sources",
+        "competitions",
+        "seasons",
+        "start",
+        "end",
+    }
 
 
 def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:
     metadata = {
-        "schema_version": "1",
+        "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
         "model_version": "3.0.0",
         "training_cutoff": "2024-01-31T00:00:00+00:00",
+        "build_id": "a" * 64,
+        "code_revision": "unavailable",
+        "source_tree_hash": "b" * 64,
+        "estimator_parameters": {"goal_model": [], "outcome_model": []},
+        "data_coverage": {
+            "sources": ["unavailable"],
+            "competitions": ["unavailable"],
+            "seasons": ["unavailable"],
+            "start": "2024-01-01T00:00:00+00:00",
+            "end": "2024-01-31T00:00:00+00:00",
+        },
+        "frozen_manifest_hash": "c" * 64,
     }
     bundle = ModelBundle(
         outcome_model={"kind": "outcome"},
@@ -525,6 +561,10 @@ def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) ->
     loaded = load_model_bundle(artifact)
 
     assert loaded.metadata == metadata
+    digest = verify_model_bundle_checksum(artifact)
+    assert artifact.with_suffix(".sha256").read_text().split()[0] == digest
+    manifest = json.loads(artifact.with_suffix(".manifest.json").read_text())
+    assert manifest["artifact_sha256"] == digest
     valid = pd.DataFrame([{name: 1.0 for name in MODEL_FEATURES}], columns=MODEL_FEATURES)
     loaded.validate_base_features(valid)
     with pytest.raises(ValueError, match="ordered feature schema"):
@@ -533,6 +573,26 @@ def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) ->
         invalid = valid.copy()
         invalid.iloc[0, 0] = np.inf
         loaded.validate_base_features(invalid)
+
+    artifact.write_bytes(artifact.read_bytes() + b"tampered")
+    with pytest.raises(ValueError, match="checksum"):
+        verify_model_bundle_checksum(artifact)
+
+
+def test_model_bundle_load_rejects_incomplete_provenance(tmp_path: Path) -> None:
+    bundle = ModelBundle(
+        outcome_model={},
+        home_goal_model={},
+        away_goal_model={},
+        feature_names=MODEL_FEATURES,
+        outcome_feature_names=MODEL_FEATURES,
+        metadata={"schema_version": MODEL_SCHEMA_VERSION},
+    )
+    artifact = tmp_path / "incomplete.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="provenance"):
+        load_model_bundle(artifact)
 
 
 def test_training_cli_fails_when_no_bundle_is_created(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -41,7 +41,8 @@ class Bundle:
         "model_name": "test-model",
         "model_version": "1.0",
         "training_cutoff": "2026-01-01T00:00:00+00:00",
-        "schema_version": "1",
+        "schema_version": "2",
+        "build_id": "a" * 64,
     }
 
     def validate_base_features(self, frame: pd.DataFrame) -> None:
@@ -81,7 +82,11 @@ def test_duplicate_live_generation_upserts_one_deterministic_identity(tmp_path: 
             .mappings()
             .one()
         )
-    assert dict(rows) == {"run_kind": "live", "run_id": "test-model:1.0", "count": 1}
+    assert dict(rows) == {
+        "run_kind": "live",
+        "run_id": "test-model:1.0:aaaaaaaaaaaa",
+        "count": 1,
+    }
 
 
 def test_generation_rerun_does_not_erase_recorded_result(tmp_path: Path) -> None:

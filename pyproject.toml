@@ -36,6 +36,9 @@ dev = [
     "ruff>=0.11.0",
 ]
 
+[tool.setuptools]
+py-modules = ["scheduler", "backfill", "seed_accuracy"]
+
 [tool.setuptools.packages.find]
 include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashboard*", "migrations*"]
 exclude = ["tests*", "*.tests"]

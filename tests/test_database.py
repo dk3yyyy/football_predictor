@@ -62,6 +62,16 @@ def test_migration_is_idempotent_on_empty_database(tmp_path: Path) -> None:
     assert revision == HEAD_REVISION
 
 
+def test_migration_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> None:
+    database_path = tmp_path / "false-head.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        connection.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (HEAD_REVISION,))
+
+    with pytest.raises(RuntimeError, match="schema compatibility validation failed"):
+        migrate_database(_url(database_path))
+
+
 def test_initial_revision_does_not_create_tables_from_current_application_metadata(
     tmp_path: Path,
 ) -> None:
@@ -83,7 +93,7 @@ def test_legacy_database_backup_is_owner_only(tmp_path: Path) -> None:
 
     migrate_database(_url(database_path))
 
-    backup_path = tmp_path / "private.db.pre-0001_harden.bak"
+    backup_path = tmp_path / f"private.db.pre-{HEAD_REVISION}.bak"
     assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
 
@@ -98,7 +108,7 @@ def test_legacy_database_backup_includes_committed_wal_rows(tmp_path: Path) -> N
 
         migrate_database(_url(database_path))
 
-        backup_path = tmp_path / "wal.db.pre-0001_harden.bak"
+        backup_path = tmp_path / f"wal.db.pre-{HEAD_REVISION}.bak"
         with sqlite3.connect(backup_path) as backup:
             assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert (
@@ -143,7 +153,7 @@ def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path
 
     migrate_database(url)
 
-    assert (tmp_path / "legacy.db.pre-0001_harden.bak").is_file()
+    assert (tmp_path / f"legacy.db.pre-{HEAD_REVISION}.bak").is_file()
     with db.engine.connect() as connection:
         rows = (
             connection.execute(
@@ -308,6 +318,48 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
     ]
 
 
+def test_prediction_identity_preserves_distinct_artifacts_and_retries_in_place(
+    tmp_path: Path,
+) -> None:
+    url = _url(tmp_path / "artifact-identity.db")
+    migrate_database(url)
+    db = Database(url)
+
+    artifact_a = db.log_prediction(
+        _prediction(artifact_id="artifact-a", run_id="artifact-a:attempt-1")
+    )
+    artifact_a_retry = db.log_prediction(
+        _prediction(
+            artifact_id="artifact-a",
+            run_id="artifact-a:attempt-2",
+            pred_home_win=0.6,
+        )
+    )
+    artifact_b = db.log_prediction(
+        _prediction(artifact_id="artifact-b", run_id="artifact-b:attempt-1")
+    )
+
+    assert artifact_a_retry == artifact_a
+    assert artifact_b != artifact_a
+    with db.engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT artifact_id, run_id, pred_home_win FROM predictions_log "
+                "ORDER BY artifact_id"
+            )
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("artifact-a", "artifact-a:attempt-2", 0.6),
+        ("artifact-b", "artifact-b:attempt-1", 0.5),
+    ]
+    db.update_predictions_for_match(101, "HOME_TEAM")
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
+        "total": 2,
+        "correct": 2,
+        "accuracy_pct": 100.0,
+    }
+
+
 def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -> None:
     url = _url(tmp_path / "evaluated.db")
     migrate_database(url)
@@ -386,6 +438,61 @@ def test_prediction_storage_derives_correctness_instead_of_trusting_caller(tmp_p
     assert tuple(row) == ("HOME_TEAM", True)
 
 
+@pytest.mark.parametrize(
+    "method_name", ["update_prediction_result", "update_predictions_for_match"]
+)
+def test_result_updates_reject_invalid_outcomes_without_mutating_predictions(
+    tmp_path: Path, method_name: str
+) -> None:
+    url = _url(tmp_path / f"invalid-{method_name}.db")
+    migrate_database(url)
+    db = Database(url)
+    prediction_id = db.log_prediction(_prediction())
+
+    with pytest.raises(ValueError, match="actual_winner"):
+        if method_name == "update_prediction_result":
+            db.update_prediction_result(prediction_id, "CANCELLED")
+        else:
+            db.update_predictions_for_match(101, "CANCELLED")
+
+    with db.engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT actual_winner, correct FROM predictions_log WHERE id = :id"),
+            {"id": prediction_id},
+        ).one()
+    assert tuple(row) == (None, None)
+
+
+def test_accuracy_fails_closed_for_historical_invalid_outcome_labels(tmp_path: Path) -> None:
+    url = _url(tmp_path / "invalid-historical-outcome.db")
+    migrate_database(url)
+    db = Database(url)
+    with db.engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
+        connection.execute(
+            text(
+                """
+                INSERT INTO predictions_log (
+                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    artifact_id, pred_home_win, pred_draw, pred_away_win,
+                    actual_winner, correct, created_at
+                ) VALUES (
+                    303, '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
+                    '3.0.0', 'live', 'invalid-history', 'artifact-invalid',
+                    0.5, 0.3, 0.2, 'CANCELLED', 0, '2026-08-01T00:00:00+00:00'
+                )
+                """
+            )
+        )
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
+
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
+        "total": 0,
+        "correct": None,
+        "accuracy_pct": None,
+    }
+
+
 def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> None:
     url = _url(tmp_path / "historical-invalid-live.db")
     migrate_database(url)
@@ -401,11 +508,11 @@ def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> 
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
                 ) VALUES (
                     202, '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
-                    '3.0.0', 'live', 'invalid-history', 0.5, 0.3, 0.2,
+                    '3.0.0', 'live', 'invalid-history', 'invalid-history', 0.5, 0.3, 0.2,
                     'HOME_TEAM', 1, '2026-08-15T15:00:00+00:00'
                 )
                 """

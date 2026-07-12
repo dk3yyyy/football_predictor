@@ -80,6 +80,7 @@ def test_generated_model_artifacts_and_migration_backups_are_ignored() -> None:
 
     assert "models/*.joblib" in gitignore
     assert "models/*.manifest.json" in gitignore
+    assert "models/*.sha256" in gitignore
     assert "*.pre-*.bak" in gitignore
 
 
@@ -87,11 +88,13 @@ def test_migration_runtime_assets_are_included_in_built_packages() -> None:
     with (ROOT / "pyproject.toml").open("rb") as pyproject_file:
         setuptools_config = tomllib.load(pyproject_file)["tool"]["setuptools"]
 
+    assert set(setuptools_config["py-modules"]) >= {"scheduler", "backfill", "seed_accuracy"}
     assert "migrations*" in setuptools_config["packages"]["find"]["include"]
     assert "script.py.mako" in setuptools_config["package-data"]["migrations"]
     migration_package = resources.files("migrations")
     assert migration_package.joinpath("env.py").is_file()
     assert migration_package.joinpath("versions", "0001_harden_schema.py").is_file()
+    assert migration_package.joinpath("versions", "0002_artifact_identity.py").is_file()
 
 
 def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:

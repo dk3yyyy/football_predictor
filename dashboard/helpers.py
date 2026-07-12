@@ -129,12 +129,12 @@ def load_prediction_rows(
         f"""
         WITH ranked AS (
             SELECT id, match_id, match_date, home_team, away_team, league_key,
-                   model_name, model_version, run_kind, run_id,
+                   model_name, model_version, run_kind, run_id, artifact_id,
                    pred_home_win, pred_draw, pred_away_win,
                    pred_home_goals, pred_away_goals,
                    actual_winner, correct, created_at,
                    ROW_NUMBER() OVER (
-                       PARTITION BY match_id, model_name, model_version, run_kind
+                       PARTITION BY match_id, model_name, model_version, run_kind, artifact_id
                        ORDER BY COALESCE(created_at, '') DESC, id DESC
                    ) AS row_number
             FROM predictions_log
