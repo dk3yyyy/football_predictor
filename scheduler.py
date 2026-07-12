@@ -16,7 +16,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import text
 
-from config.settings import CURRENT_SEASON, LEAGUES, SCHEDULE
+from config import settings
 from db.database import Database
 from scrapers.fbref import FBrefScraper
 from scrapers.football_data import FootballDataScraper
@@ -57,10 +57,11 @@ def job_fixtures(
     database: Database | None = None,
     scraper: FootballDataScraper | None = None,
     *,
-    leagues: Mapping[str, str | None] = LEAGUES,
+    leagues: Mapping[str, str | None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
+    leagues = settings.LEAGUES if leagues is None else leagues
     attempted = succeeded = rows = 0
     failures: list[str] = []
     for league_key, external_code in leagues.items():
@@ -112,10 +113,11 @@ def job_results(
     database: Database | None = None,
     scraper: FootballDataScraper | None = None,
     *,
-    leagues: Mapping[str, str | None] = LEAGUES,
+    leagues: Mapping[str, str | None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
+    leagues = settings.LEAGUES if leagues is None else leagues
     attempted = succeeded = written = 0
     failures: list[str] = []
     for league_key, external_code in leagues.items():
@@ -150,11 +152,17 @@ def job_squad_stats(
     database: Database | None = None,
     scraper: FBrefScraper | None = None,
     *,
-    leagues: Mapping[str, str | None] = LEAGUES,
-    season: int = CURRENT_SEASON,
+    leagues: Mapping[str, str | None] | None = None,
+    season: int | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FBrefScraper()
+    leagues = settings.LEAGUES if leagues is None else leagues
+    season = (
+        settings.parse_current_season(os.getenv("FOOTBALL_CURRENT_SEASON"))
+        if season is None
+        else season
+    )
     attempted = succeeded = rows_written = 0
     failures: list[str] = []
     for league_key, external_code in leagues.items():
@@ -224,7 +232,7 @@ JOBS: dict[str, Callable[[], JobResult]] = {
 
 
 def run_job(name: str, *, jobs: Mapping[str, Callable[[], JobResult]] | None = None) -> JobResult:
-    registry = jobs or JOBS
+    registry = JOBS if jobs is None else jobs
     function = registry.get(name)
     if function is None:
         raise ValueError(f"Unknown job: {name}. Available: {list(registry)}")
@@ -251,8 +259,8 @@ def build_scheduler(
     schedule: Mapping[str, str] | None = None,
     misfire_grace_time: int = 3600,
 ) -> BlockingScheduler:
-    registry = jobs or JOBS
-    configured_schedule = schedule or SCHEDULE
+    registry = JOBS if jobs is None else jobs
+    configured_schedule = settings.SCHEDULE if schedule is None else schedule
     scheduler = BlockingScheduler(timezone="UTC")
     scheduler.add_listener(on_job_executed, EVENT_JOB_EXECUTED)
     scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)

@@ -2,24 +2,31 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import threading
+import traceback
 from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import partial
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from api.validation import GenerationParameters, MetricsParameters, UpcomingPredictionParameters
 from db.database import Database
+from db.demo_data import demo_notice
 from db.migrations import HEAD_REVISION
 from models.predict import get_predictions
 
 logger = logging.getLogger(__name__)
+
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -27,19 +34,55 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _cors_origins_from_env() -> list[str]:
-    origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "").split(",") if item.strip()]
-    if "*" in origins:
+def _normalize_cors_origins(origins: list[str]) -> list[str]:
+    normalized = list(dict.fromkeys(item.strip() for item in origins if item.strip()))
+    if "*" in normalized:
         raise ValueError(
             "CORS_ORIGINS must be an explicit allowlist; wildcard origins are forbidden"
         )
-    return origins
+    return normalized
+
+
+def _cors_origins_from_env() -> list[str]:
+    return _normalize_cors_origins(os.getenv("CORS_ORIGINS", "").split(","))
+
+
+def _request_id_from_header(value: str | None) -> str:
+    if value and _REQUEST_ID_PATTERN.fullmatch(value):
+        return value
+    return str(uuid4())
+
+
+def _log_exception_safely(
+    event: str,
+    exc: Exception,
+    *,
+    request_id: str,
+    request: Request,
+) -> None:
+    frames = tuple(
+        f"{frame.filename}:{frame.lineno}:{frame.name}"
+        for frame in traceback.extract_tb(exc.__traceback__)
+    )
+    logger.error(
+        "%s request_id=%s exception_type=%s",
+        event,
+        request_id,
+        type(exc).__name__,
+        extra={
+            "request_id": request_id,
+            "request_method": request.method,
+            "request_path": request.url.path,
+            "exception_type": type(exc).__name__,
+            "exception_frames": frames,
+        },
+    )
 
 
 def create_app(
     *,
     database: Database | None = None,
-    prediction_generator: Callable[[], list[dict]] | None = None,
+    prediction_generator: Callable[..., list[dict]] | None = None,
     mutation_enabled: bool | None = None,
     mutation_api_key: str | None = None,
     cors_origins: list[str] | None = None,
@@ -62,9 +105,9 @@ def create_app(
     )
     app.state.generation_lock = threading.Lock()
 
-    allowed_origins = _cors_origins_from_env() if cors_origins is None else cors_origins
-    if "*" in allowed_origins:
-        raise ValueError("CORS origins must be explicit")
+    allowed_origins = _normalize_cors_origins(
+        _cors_origins_from_env() if cors_origins is None else cors_origins
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -75,18 +118,33 @@ def create_app(
 
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):
-        request_id = request.headers.get("X-Request-ID") or str(uuid4())
+        request_id = _request_id_from_header(request.headers.get("X-Request-ID"))
         request.state.request_id = request_id
         response: Response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
         return response
+
+    @app.exception_handler(Exception)
+    async def unexpected_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", str(uuid4()))
+        _log_exception_safely(
+            "Unhandled API exception",
+            exc,
+            request_id=request_id,
+            request=request,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error."},
+            headers={"X-Request-ID": request_id},
+        )
 
     @app.get("/health")
     def health_check() -> dict[str, str]:
         return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
 
     @app.get("/ready")
-    def readiness_check() -> dict[str, str]:
+    def readiness_check(request: Request) -> dict[str, str]:
         try:
             with app.state.database.engine.connect() as connection:
                 connection.execute(text("SELECT 1"))
@@ -95,19 +153,20 @@ def create_app(
                 ).scalar_one()
             if revision != HEAD_REVISION:
                 raise RuntimeError("schema revision does not match application head")
-        except (SQLAlchemyError, RuntimeError):
-            logger.exception("Database readiness check failed")
+        except (SQLAlchemyError, RuntimeError) as exc:
+            _log_exception_safely(
+                "Database readiness check failed",
+                exc,
+                request_id=request.state.request_id,
+                request=request,
+            )
             raise HTTPException(status_code=503, detail="Database is not ready.") from None
         return {"status": "ready"}
 
     @app.get("/predictions/upcoming")
     def upcoming_predictions(
-        league_key: Annotated[
-            str | None, Query(min_length=1, max_length=50, pattern=r"^[a-z0-9_]+$")
-        ] = None,
-        run_kind: Literal["live", "demo"] = "live",
-        limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    ) -> dict[str, list[dict]]:
+        parameters: Annotated[UpcomingPredictionParameters, Query()],
+    ) -> dict[str, object]:
         query = """
             SELECT * FROM predictions_log
             WHERE actual_winner IS NULL
@@ -116,21 +175,24 @@ def create_app(
         """
         params: dict[str, object] = {
             "today": datetime.now(timezone.utc).isoformat(),
-            "run_kind": run_kind,
-            "limit": limit,
+            "run_kind": parameters.run_kind,
+            "limit": parameters.limit,
         }
-        if league_key:
+        if parameters.league_key:
             query += " AND league_key = :league"
-            params["league"] = league_key
+            params["league"] = parameters.league_key
         query += " ORDER BY match_date ASC, match_id ASC LIMIT :limit"
         with app.state.database.engine.connect() as connection:
             rows = connection.execute(text(query), params).mappings().all()
-        return {"predictions": [dict(row) for row in rows]}
+        payload: dict[str, object] = {"predictions": [dict(row) for row in rows]}
+        if parameters.run_kind == "demo":
+            payload.update(demo_notice())
+        return payload
 
-    @app.post("/predictions/generate")
-    def trigger_predictions(
-        request: Request, authorization: Annotated[str | None, Header()] = None
-    ) -> dict:
+    def require_generation_access(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> None:
         if not app.state.mutation_enabled:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
         expected_key = app.state.mutation_api_key
@@ -144,40 +206,71 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         supplied_key = authorization.removeprefix("Bearer ")
+        if not supplied_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Bearer authentication required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         if not secrets.compare_digest(supplied_key, expected_key):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    @app.post("/predictions/generate", dependencies=[Depends(require_generation_access)])
+    def trigger_predictions(
+        request: Request,
+        parameters: Annotated[GenerationParameters, Query()],
+    ) -> dict:
+        content_length = request.headers.get("content-length", "0")
+        if content_length != "0" or request.headers.get("transfer-encoding"):
+            raise HTTPException(status_code=422, detail="Request body is not supported.")
+
         if not app.state.generation_lock.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Prediction generation is already running.")
         try:
-            predictions = app.state.prediction_generator()
-            return {"status": "success", "generated_count": len(predictions)}
-        except Exception:
-            logger.exception("Prediction generation failed request_id=%s", request.state.request_id)
+            predictions = app.state.prediction_generator(
+                persist=not parameters.preview,
+                max_matches=parameters.max_matches,
+            )
+            return {
+                "status": "preview" if parameters.preview else "success",
+                "generated_count": len(predictions),
+            }
+        except Exception as exc:
+            _log_exception_safely(
+                "Prediction generation failed",
+                exc,
+                request_id=request.state.request_id,
+                request=request,
+            )
             raise HTTPException(status_code=500, detail="Prediction generation failed.") from None
         finally:
             app.state.generation_lock.release()
 
     @app.get("/metrics")
     def get_metrics(
-        model_name: Annotated[
-            str, Query(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
-        ] = "temporal-stacked-xgboost",
-        run_kind: Literal["live", "backtest", "demo"] = "live",
+        parameters: Annotated[MetricsParameters, Query()],
     ) -> dict:
-        accuracy = app.state.database.get_prediction_accuracy(model_name, run_kind=run_kind)
+        accuracy = app.state.database.get_prediction_accuracy(
+            parameters.model_name,
+            run_kind=parameters.run_kind,
+        )
         if not accuracy or not accuracy.get("total"):
-            return {
-                "model_name": model_name,
-                "run_kind": run_kind,
+            payload: dict[str, object] = {
+                "model_name": parameters.model_name,
+                "run_kind": parameters.run_kind,
                 "message": "No evaluated predictions yet.",
             }
-        return {
-            "model_name": model_name,
-            "run_kind": run_kind,
-            "total_evaluations": accuracy["total"],
-            "correct_predictions": accuracy["correct"],
-            "accuracy_pct": accuracy["accuracy_pct"],
-        }
+        else:
+            payload = {
+                "model_name": parameters.model_name,
+                "run_kind": parameters.run_kind,
+                "total_evaluations": accuracy["total"],
+                "correct_predictions": accuracy["correct"],
+                "accuracy_pct": accuracy["accuracy_pct"],
+            }
+        if parameters.run_kind == "demo":
+            payload.update(demo_notice())
+        return payload
 
     return app
 

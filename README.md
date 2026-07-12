@@ -74,7 +74,7 @@ graph TD
    # Edit .env and add your FOOTBALL_DATA_API_KEY
    ```
 
-   The current season is derived automatically with a July 1 rollover. For reproducible backfills or tests, set `FOOTBALL_CURRENT_SEASON` and/or a comma-separated `FOOTBALL_SEASONS` list as shown in `.env.example`. Demo data requires no credentials or network and is always stored as `run_kind=demo`; it is not real model performance.
+   The current season is derived automatically with a July 1 rollover. For reproducible backfills or tests, set `FOOTBALL_CURRENT_SEASON` and/or a comma-separated `FOOTBALL_SEASONS` list as shown in `.env.example`. Demo data requires no credentials or network and is always stored as `run_kind=demo`; it is not real model performance. `make demo-data` writes to the isolated `db/football_predictor_demo.db` by default, never the primary `DATABASE_URL`. Set `DEMO_DATABASE_URL` only to choose another demo-only database.
 
 ## 🏃‍♂️ Usage
 
@@ -106,7 +106,21 @@ make run-api
 ```
 The API will be available at `http://127.0.0.1:8000`. Explore the interactive docs at `/docs`.
 
-Cross-origin access defaults to off. Set `CORS_ORIGINS` to a comma-separated explicit allowlist such as `http://localhost:8501`; wildcard origins are rejected and credentialed CORS is not used. `POST /predictions/generate` is hidden by default. A preview operator must set both `ENABLE_MUTATION_ENDPOINTS=true` and a long `MUTATION_API_KEY`, then send `Authorization: Bearer YOUR_PREVIEW_KEY`. Generation is synchronous, single-instance, and returns `409` on overlap.
+Cross-origin access and prediction generation both default to off. API policy is configured through these optional environment variables:
+
+| Key | Default | Accepted format and behavior |
+| --- | --- | --- |
+| `CORS_ORIGINS` | empty (no cross-origin access) | Comma-separated exact origins, for example `http://localhost:8501,https://preview.example.com`. Surrounding whitespace and duplicates are removed. Wildcard (`*`) origins are rejected, and credentialed CORS is not enabled. |
+| `ENABLE_MUTATION_ENDPOINTS` | `false` | `1`, `true`, `yes`, or `on` enables generation (case-insensitive). Any other value leaves it disabled and `POST /predictions/generate` returns `404`. |
+| `MUTATION_API_KEY` | unset | Required when generation is enabled. Send it as `Authorization: Bearer <MUTATION_API_KEY>`; the same authorization protects preview and persistent generation. Keep the value long, random, and outside source control. |
+
+Generation is synchronous, single-instance, limited to 100 matches per request, and returns `409` on overlap. Use `?preview=true` (also accepts `1`; `false` and `0` select persistence) to run inference without writing predictions; `max_matches` may reduce the request to 1–100 fixtures. Preview requests remain disabled and authenticated like persistent requests because inference is expensive. Request bodies and unsupported query keys are rejected.
+
+Live inference rebuilds temporal features from the complete finished-match history and fails closed once that history exceeds 5,000 matches. Deploy a persisted Elo/rolling-state checkpoint or an equivalent archival redesign before crossing this operational ceiling rather than truncating history and changing model semantics. `GET /predictions/upcoming` is capped at 100 rows. No current API endpoint accepts a caller-controlled date span.
+
+Shared request constraints live in `api/validation.py`, backed by fixed ceilings in `config/settings.py`: page size 100 (default 50), pagination offset 10,000, inclusive date span 366 days, synchronous prediction batch 100, historical backfill configuration 10 seasons, and live feature history 5,000 matches. The current public API does not expose offset or date-range parameters; those ceilings are the required contract for any route that adds them. Upcoming reads accept only `live` or `demo`, evaluation metrics additionally accept `backtest`, and the migration-only `legacy` mode remains persistence-only. Existing documented defaults remain unchanged; oversized values, contradictory modes, and unknown fields are rejected instead of expanding work silently.
+
+**Upgrade note:** no database migration is required for these API policy settings. Existing deployments that do not add the new variables adopt the safe defaults: no CORS and no generation endpoint. Operators intentionally enabling generation must configure both `ENABLE_MUTATION_ENDPOINTS` and `MUTATION_API_KEY`, update clients to send Bearer authentication, and use `preview=true` for a no-write verification before allowing persistent generation. Clients that previously sent unknown query keys must remove them because the API now returns `422` instead of ignoring them.
 
 ### ⏱️ Running the Scheduler
 ```bash
@@ -114,6 +128,27 @@ uv run --locked python -m scheduler
 ```
 
 Jobs use the derived or overridden current season, coalesce delayed executions, reject overlapping instances, and surface partial failures in scheduler events and logs. Set `SCHEDULER_RUN_ON_STARTUP=true` only when an immediate live fixture fetch is intended. The in-memory scheduler is suitable for one preview process, not high availability.
+
+Focused scheduler and persistence checks (offline; no API key or scheduler process required):
+```bash
+uv run --locked --extra dev pytest \
+  tests/test_scheduler.py tests/test_settings.py tests/test_database.py -q
+```
+
+Focused demo safety checks (also offline):
+```bash
+uv run --locked --extra dev pytest \
+  tests/test_demo_safety_contracts.py tests/test_database.py -q \
+  -k 'demo or prediction_upsert_is_idempotent_and_separates_run_kinds or prediction_rerun_preserves_existing_evaluation or live_accuracy_excludes_backtest_and_demo_rows'
+```
+
+Run the offline demo against an explicit disposable database:
+```bash
+DEMO_DATABASE_URL=sqlite:////tmp/football_predictor_demo.db \
+  uv run --locked --extra dev python -m db.demo_data
+```
+
+No football-data credentials or network access are required for either test command or the demo. `DEMO_DATABASE_URL` is optional; omitting it uses the isolated `db/football_predictor_demo.db`, while setting it must point to a demo-only database. Repeating the demo command is idempotent and produces the same sorted JSON report with `mode="offline_demo"`, `data_provenance="synthetic_fixture"`, counts for four matches and four predictions, and an explicit disclaimer that the output is not real model performance. Stored rows are likewise labelled `synthetic-demo`, `Synthetic Preview League`, and `run_kind=demo`. Demo API responses from `/predictions/upcoming?run_kind=demo` and `/metrics?run_kind=demo` carry the same provenance and disclaimer fields.
 
 ### 📊 Running the Streamlit Dashboard
 To launch the interactive dashboard:

@@ -2,22 +2,51 @@
 
 from __future__ import annotations
 
+import json
+import os
+
 from sqlalchemy import text
 
-from config.settings import DATABASE_URL
+from config.settings import PROJECT_ROOT
 from db.database import Database
 from db.migrations import migrate_database
 
+DEMO_DATA_PROVENANCE = "synthetic_fixture"
+DEMO_DISCLAIMER = "Synthetic fixture data for offline demonstration; not real model performance."
 
-def bootstrap_demo_data(url: str = DATABASE_URL) -> dict[str, int]:
+
+def demo_notice() -> dict[str, str]:
+    """Return the provenance fields required on every demo-facing output."""
+    return {
+        "data_provenance": DEMO_DATA_PROVENANCE,
+        "disclaimer": DEMO_DISCLAIMER,
+    }
+
+
+def demo_report(counts: dict[str, int]) -> dict[str, object]:
+    """Label demo bootstrap counts so CLI output cannot be mistaken for live data."""
+    return {
+        "mode": "offline_demo",
+        **demo_notice(),
+        "counts": counts,
+    }
+
+
+def default_demo_database_url() -> str:
+    """Return a demo-only database path that cannot contaminate the live default."""
+    return f"sqlite:///{PROJECT_ROOT / 'db' / 'football_predictor_demo.db'}"
+
+
+def bootstrap_demo_data(url: str | None = None) -> dict[str, int]:
     """Create/update a tiny synthetic dataset; repeated calls have stable logical rows."""
+    url = url or os.getenv("DEMO_DATABASE_URL") or default_demo_database_url()
     migrate_database(url)
     db = Database(url)
     fixtures = [
         (900001, "2026-06-01T15:00:00+00:00", "FINISHED", "HOME_TEAM", 2, 0),
         (900002, "2026-06-08T15:00:00+00:00", "FINISHED", "DRAW", 1, 1),
-        (900003, "2026-08-15T15:00:00+00:00", "SCHEDULED", None, None, None),
-        (900004, "2026-08-16T15:00:00+00:00", "SCHEDULED", None, None, None),
+        (900003, "2099-08-15T15:00:00+00:00", "SCHEDULED", None, None, None),
+        (900004, "2099-08-16T15:00:00+00:00", "SCHEDULED", None, None, None),
     ]
     match_records = []
     for index, (match_id, kickoff, status, winner, home_goals, away_goals) in enumerate(fixtures):
@@ -66,12 +95,25 @@ def bootstrap_demo_data(url: str = DATABASE_URL) -> dict[str, int]:
 
     with db.engine.connect() as connection:
         return {
-            "matches": int(connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one()),
+            "matches": int(
+                connection.execute(
+                    text("SELECT COUNT(*) FROM matches WHERE source = 'synthetic-demo'")
+                ).scalar_one()
+            ),
             "predictions": int(
-                connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one()
+                connection.execute(
+                    text(
+                        """
+                        SELECT COUNT(*) FROM predictions_log
+                        WHERE run_kind = 'demo'
+                          AND model_name = 'synthetic-demo-model'
+                          AND model_version = 'fixture-v1'
+                        """
+                    )
+                ).scalar_one()
             ),
         }
 
 
 if __name__ == "__main__":
-    print(bootstrap_demo_data())
+    print(json.dumps(demo_report(bootstrap_demo_data()), sort_keys=True))

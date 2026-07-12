@@ -1,6 +1,8 @@
 import json
 import logging
+from inspect import Parameter, signature
 
+from config.settings import MAX_PREDICTION_BATCH_SIZE
 from db.database import Database
 from features.pipeline import FeaturePipeline
 from models.train import MODEL_BUNDLE_PATH, ModelBundle, load_model_bundle
@@ -13,18 +15,30 @@ def get_predictions(
     database: Database | None = None,
     bundle: ModelBundle | None = None,
     pipeline: FeaturePipeline | None = None,
+    persist: bool = True,
+    max_matches: int = MAX_PREDICTION_BATCH_SIZE,
 ) -> list[dict]:
     """Generate live predictions with the exact schema and policy stored in the bundle."""
+    if not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
+        raise ValueError(f"max_matches must be between 1 and {MAX_PREDICTION_BATCH_SIZE}")
     if bundle is None and not MODEL_BUNDLE_PATH.exists():
         logger.error("Model bundle not found. Run `python -m models.train` first.")
         return []
     resolved_bundle = bundle or load_model_bundle(MODEL_BUNDLE_PATH)
     resolved_database = database or Database()
     resolved_pipeline = pipeline or FeaturePipeline(resolved_database)
-    predict_df = resolved_pipeline.build_fixtures_predict_set()
+    fixture_builder = resolved_pipeline.build_fixtures_predict_set
+    builder_parameters = signature(fixture_builder).parameters
+    supports_match_bound = "max_matches" in builder_parameters or any(
+        parameter.kind is Parameter.VAR_KEYWORD for parameter in builder_parameters.values()
+    )
+    predict_df = (
+        fixture_builder(max_matches=max_matches) if supports_match_bound else fixture_builder()
+    )
     if predict_df.empty:
         logger.info("No upcoming matches available.")
         return []
+    predict_df = predict_df.head(max_matches)
 
     missing_features = sorted(set(resolved_bundle.feature_names) - set(predict_df.columns))
     if missing_features:
@@ -69,7 +83,8 @@ def get_predictions(
         }
         predictions.append(record)
 
-    resolved_database.log_predictions(predictions)
+    if persist:
+        resolved_database.log_predictions(predictions)
     for record in predictions:
         logger.info(
             "PREDICT: %s vs %s | Home: %.1f%% | Draw: %.1f%% | Away: %.1f%%",

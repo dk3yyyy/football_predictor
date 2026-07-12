@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import create_app
@@ -20,7 +22,7 @@ def _client(
     *,
     enabled: bool = False,
     key: str | None = None,
-    generator=lambda: [],
+    generator=lambda **_kwargs: [],
     origins: list[str] | None = None,
     raise_server_exceptions: bool = True,
 ) -> TestClient:
@@ -48,16 +50,18 @@ def test_health_is_liveness_and_readiness_checks_schema(tmp_path: Path) -> None:
 
 
 def test_generation_is_disabled_by_default(tmp_path: Path) -> None:
-    response = _client(_database(tmp_path)).post("/predictions/generate")
+    client = _client(_database(tmp_path))
+    response = client.post("/predictions/generate")
 
     assert response.status_code == 404
+    assert client.post("/predictions/generate", params={"max_matches": 0}).status_code == 404
 
 
 def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) -> None:
-    calls: list[bool] = []
+    calls: list[dict[str, object]] = []
 
-    def generator() -> list[dict]:
-        calls.append(True)
+    def generator(**kwargs) -> list[dict]:
+        calls.append(kwargs)
         return [{"match_id": 1}]
 
     client = _client(_database(tmp_path), enabled=True, key="preview-secret", generator=generator)
@@ -74,13 +78,58 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
     )
     assert response.status_code == 200
     assert response.json() == {"status": "success", "generated_count": 1}
-    assert calls == [True]
+    assert calls == [{"persist": True, "max_matches": 100}]
+
+
+def test_generation_preview_is_authorized_but_never_persists(tmp_path: Path) -> None:
+    calls: list[dict[str, object]] = []
+
+    def generator(**kwargs) -> list[dict]:
+        calls.append(kwargs)
+        return [{"match_id": 1}, {"match_id": 2}]
+
+    client = _client(_database(tmp_path), enabled=True, key="secret", generator=generator)
+
+    unauthorized = client.post("/predictions/generate", params={"preview": True, "max_matches": 0})
+    response = client.post(
+        "/predictions/generate",
+        params={"preview": True, "max_matches": 2},
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert unauthorized.status_code == 401
+    assert response.status_code == 200
+    assert response.json() == {"status": "preview", "generated_count": 2}
+    assert calls == [{"persist": False, "max_matches": 2}]
+
+
+def test_generation_batch_size_is_bounded_before_work_starts(tmp_path: Path) -> None:
+    calls: list[dict[str, object]] = []
+
+    def generator(**kwargs) -> list[dict]:
+        calls.append(kwargs)
+        return []
+
+    client = _client(_database(tmp_path), enabled=True, key="secret", generator=generator)
+    headers = {"Authorization": "Bearer secret"}
+
+    assert (
+        client.post("/predictions/generate", params={"max_matches": 0}, headers=headers).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/predictions/generate", params={"max_matches": 101}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert calls == []
 
 
 def test_generation_rejects_overlap(tmp_path: Path) -> None:
     app = create_app(
         database=_database(tmp_path),
-        prediction_generator=lambda: [],
+        prediction_generator=lambda **_kwargs: [],
         mutation_enabled=True,
         mutation_api_key="secret",  # pragma: allowlist secret - test-only value
         cors_origins=[],
@@ -97,7 +146,7 @@ def test_generation_rejects_overlap(tmp_path: Path) -> None:
 
 
 def test_generation_returns_generic_error_and_logs_exception(tmp_path: Path, caplog) -> None:
-    def generator() -> list[dict]:
+    def generator(**_kwargs) -> list[dict]:
         raise RuntimeError("private model path /secret/model.joblib")
 
     client = _client(
@@ -115,6 +164,64 @@ def test_generation_returns_generic_error_and_logs_exception(tmp_path: Path, cap
     assert "/secret/model.joblib" not in response.text
     assert "Prediction generation failed" in caplog.text
     assert response.headers["x-request-id"] in caplog.text
+    assert "/secret/model.joblib" not in caplog.text
+
+
+def test_unexpected_read_error_is_generic_and_logged_with_request_id(
+    tmp_path: Path, caplog, monkeypatch
+) -> None:
+    db = _database(tmp_path)
+
+    def fail_connect():
+        raise RuntimeError("private database path /secret/api.db")
+
+    monkeypatch.setattr(db.engine, "connect", fail_connect)
+    client = _client(db, raise_server_exceptions=False)
+
+    response = client.get("/predictions/upcoming", headers={"X-Request-ID": "test-request"})
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error."}
+    assert "/secret/api.db" not in response.text
+    assert response.headers["x-request-id"] == "test-request"
+    assert "Unhandled API exception request_id=test-request" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "private database path /secret/api.db" not in caplog.text
+    record = next(
+        item for item in caplog.records if item.message.startswith("Unhandled API exception")
+    )
+    assert getattr(record, "request_id") == "test-request"
+    assert getattr(record, "request_method") == "GET"
+    assert getattr(record, "request_path") == "/predictions/upcoming"
+    assert getattr(record, "exception_type") == "RuntimeError"
+    assert getattr(record, "exception_frames")
+    assert record.exc_info is None
+
+
+def test_untrusted_request_id_is_replaced_before_logging(tmp_path: Path, caplog) -> None:
+    sensitive_request_id = "token-" + ("sensitive" * 20)
+
+    def generator(**_kwargs) -> list[dict]:
+        raise RuntimeError("provider payload must stay private")
+
+    client = _client(
+        _database(tmp_path),
+        enabled=True,
+        key="secret",
+        generator=generator,
+        raise_server_exceptions=False,
+    )
+
+    response = client.post(
+        "/predictions/generate",
+        headers={"Authorization": "Bearer secret", "X-Request-ID": sensitive_request_id},
+    )
+
+    request_id = response.headers["x-request-id"]
+    UUID(request_id)
+    assert request_id != sensitive_request_id
+    assert sensitive_request_id not in caplog.text
+    assert "provider payload must stay private" not in caplog.text
 
 
 def test_cors_uses_explicit_allowlist_without_credentials(tmp_path: Path) -> None:
@@ -134,6 +241,33 @@ def test_cors_uses_explicit_allowlist_without_credentials(tmp_path: Path) -> Non
     assert allowed.headers["access-control-allow-origin"] == "http://localhost:8501"
     assert "access-control-allow-credentials" not in allowed.headers
     assert "access-control-allow-origin" not in denied.headers
+
+
+def test_cors_normalizes_configured_origins_and_rejects_disguised_wildcard(
+    tmp_path: Path,
+) -> None:
+    database = _database(tmp_path)
+    app = create_app(
+        database=database,
+        prediction_generator=lambda **_kwargs: [],
+        cors_origins=["  http://localhost:8501  ", "http://localhost:8501"],
+    )
+    response = TestClient(app).options(
+        "/predictions/upcoming",
+        headers={
+            "Origin": "http://localhost:8501",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:8501"
+    with pytest.raises(ValueError, match="explicit"):
+        create_app(
+            database=database,
+            prediction_generator=lambda **_kwargs: [],
+            cors_origins=[" * "],
+        )
 
 
 def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Path) -> None:
@@ -163,6 +297,8 @@ def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Pa
     assert (
         client.get("/predictions/upcoming", params={"league_key": "bad league!"}).status_code == 422
     )
+    assert client.get("/predictions/upcoming", params={"run_kind": "backtest"}).status_code == 422
+    assert client.get("/predictions/upcoming", params={"page_size": 10}).status_code == 422
 
 
 def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
@@ -183,7 +319,10 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
     db.log_prediction({**base, "match_id": 1, "run_kind": "live", "correct": True})
     db.log_prediction({**base, "match_id": 2, "run_kind": "backtest", "correct": False})
 
-    response = _client(db).get("/metrics", params={"model_name": "model"})
+    client = _client(db)
+    response = client.get("/metrics", params={"model_name": "model"})
 
     assert response.json()["total_evaluations"] == 1
     assert response.json()["accuracy_pct"] == 100.0
+    assert client.get("/metrics", params={"model_name": "bad model!"}).status_code == 422
+    assert client.get("/metrics", params={"limit": 10}).status_code == 422

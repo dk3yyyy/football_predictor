@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import socket
 import sqlite3
 import stat
 from pathlib import Path
@@ -8,6 +10,8 @@ import pytest
 from sqlalchemy import Column, Integer, Table, inspect, text
 from sqlalchemy.exc import IntegrityError, StatementError
 
+from config import settings
+from db import demo_data
 from db.database import Database
 from db.database import metadata as application_metadata
 from db.demo_data import bootstrap_demo_data
@@ -296,18 +300,50 @@ def test_migration_deduplicates_legacy_odds_even_without_prediction_table(tmp_pa
     assert tuple(row) == (1, 1.9)
 
 
-def test_demo_bootstrap_is_offline_labelled_and_idempotent(tmp_path: Path) -> None:
+def test_demo_default_database_is_isolated_from_the_primary_database() -> None:
+    assert demo_data.default_demo_database_url() != settings.DATABASE_URL
+    assert demo_data.default_demo_database_url().endswith("/football_predictor_demo.db")
+
+
+def test_demo_bootstrap_is_offline_labelled_and_idempotent(tmp_path: Path, monkeypatch) -> None:
+    def reject_network(*args, **kwargs):
+        raise AssertionError("demo bootstrap must not access the network")
+
+    monkeypatch.setattr(socket, "create_connection", reject_network)
     url = _url(tmp_path / "demo.db")
 
     first = bootstrap_demo_data(url)
+    db = Database(url)
+    db.upsert_matches([{"match_id": 1, "source": "live-source", "status": "SCHEDULED"}])
     second = bootstrap_demo_data(url)
 
     assert first == second == {"matches": 4, "predictions": 4}
-    db = Database(url)
     with db.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one() == 5
         run_kinds = (
             connection.execute(text("SELECT DISTINCT run_kind FROM predictions_log"))
             .scalars()
             .all()
         )
+        source_labels = connection.execute(
+            text(
+                """
+                SELECT DISTINCT source, competition_name FROM matches
+                WHERE source = 'synthetic-demo'
+                """
+            )
+        ).one()
+        prediction_labels = connection.execute(
+            text(
+                """
+                SELECT DISTINCT model_name, model_version, features_json
+                FROM predictions_log WHERE run_kind = 'demo'
+                """
+            )
+        ).one()
     assert run_kinds == ["demo"]
+    assert tuple(source_labels) == ("synthetic-demo", "Synthetic Preview League")
+    assert tuple(prediction_labels[:2]) == ("synthetic-demo-model", "fixture-v1")
+    assert json.loads(prediction_labels.features_json) == {
+        "data_source": "synthetic fixture; not real performance"
+    }

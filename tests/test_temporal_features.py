@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
+import features.pipeline as pipeline_module
+from db.database import Database
+from db.migrations import migrate_database
 from features.pipeline import FeaturePipeline
 
 
@@ -116,3 +121,91 @@ def test_elo_updates_once_from_shared_pre_match_state_and_is_order_invariant() -
     )
     assert first["home_elo"].tolist() == [1500.0, 1500.0, 1510.0]
     assert first["away_elo"].tolist() == [1500.0, 1500.0, 1500.0]
+
+
+def test_finished_match_limit_keeps_most_recent_history_in_chronological_order(
+    tmp_path: Path,
+) -> None:
+    url = f"sqlite:///{tmp_path / 'bounded-history.db'}"
+    migrate_database(url)
+    database = Database(url)
+    database.upsert_matches(_matches().iloc[:3].to_dict("records"))
+
+    matches = FeaturePipeline(database).load_finished_matches(limit=2)
+
+    assert matches["match_id"].tolist() == [2, 3]
+
+
+def test_fixture_feature_generation_loads_complete_history_below_operational_ceiling(
+    tmp_path: Path, monkeypatch
+) -> None:
+    url = f"sqlite:///{tmp_path / 'fixture-history-bound.db'}"
+    migrate_database(url)
+    database = Database(url)
+    database.upsert_matches(_matches().iloc[:2].to_dict("records"))
+    database.upsert_matches(
+        [
+            {
+                "match_id": 99,
+                "source": "test",
+                "utc_date": "2026-09-01T15:00:00Z",
+                "status": "SCHEDULED",
+                "home_team_name": "A",
+                "away_team_name": "B",
+            }
+        ]
+    )
+    pipeline = FeaturePipeline(database)
+    observed_limits: list[int | None] = []
+    observed_match_ids: list[int] = []
+    original_load_finished_matches = pipeline.load_finished_matches
+
+    def load_finished_matches(limit: int | None = None) -> pd.DataFrame:
+        observed_limits.append(limit)
+        return original_load_finished_matches(limit)
+
+    def build_features(frame: pd.DataFrame) -> pd.DataFrame:
+        observed_match_ids.extend(frame["match_id"].tolist())
+        return frame
+
+    monkeypatch.setattr(pipeline, "load_finished_matches", load_finished_matches)
+    monkeypatch.setattr(pipeline, "build_features", build_features)
+
+    fixtures = pipeline.build_fixtures_predict_set(max_matches=1)
+
+    assert fixtures["match_id"].tolist() == [99]
+    assert observed_limits == [pipeline_module.MAX_FEATURE_HISTORY_MATCHES + 1]
+    assert observed_match_ids == [1, 2, 99]
+
+
+def test_fixture_feature_generation_refuses_history_above_operational_ceiling(
+    tmp_path: Path, monkeypatch
+) -> None:
+    url = f"sqlite:///{tmp_path / 'oversized-fixture-history.db'}"
+    migrate_database(url)
+    database = Database(url)
+    database.upsert_matches(_matches().iloc[:3].to_dict("records"))
+    database.upsert_matches(
+        [
+            {
+                "match_id": 99,
+                "source": "test",
+                "utc_date": "2026-09-01T15:00:00Z",
+                "status": "SCHEDULED",
+                "home_team_name": "A",
+                "away_team_name": "B",
+            }
+        ]
+    )
+    pipeline = FeaturePipeline(database)
+    monkeypatch.setattr(pipeline_module, "MAX_FEATURE_HISTORY_MATCHES", 2)
+    monkeypatch.setattr(
+        pipeline,
+        "build_features",
+        lambda _frame: pytest.fail("feature work must not start for oversized history"),
+    )
+
+    with pytest.raises(
+        RuntimeError, match="3 finished matches exceeds the operational ceiling of 2"
+    ):
+        pipeline.build_fixtures_predict_set(max_matches=1)

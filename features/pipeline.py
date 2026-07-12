@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
+from config.settings import MAX_FEATURE_HISTORY_MATCHES, MAX_PREDICTION_BATCH_SIZE
 from db.database import Database
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,10 @@ CANONICAL_REQUIRED = {
 }
 
 
+class FeatureHistoryLimitExceeded(RuntimeError):
+    """Raised when live inference cannot safely rebuild complete temporal state."""
+
+
 class FeaturePipeline:
     """Build deterministic, as-of feature frames from match histories."""
 
@@ -32,13 +37,32 @@ class FeaturePipeline:
 
     def load_finished_matches(self, limit: int | None = None) -> pd.DataFrame:
         """Load completed matches in stable chronological order."""
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
         query = "SELECT * FROM matches WHERE status = 'FINISHED' ORDER BY utc_date ASC"
         if limit is not None:
-            query += " LIMIT :limit"
+            query = """
+                SELECT * FROM (
+                    SELECT * FROM matches
+                    WHERE status = 'FINISHED'
+                    ORDER BY utc_date DESC, match_id DESC
+                    LIMIT :limit
+                ) AS recent_matches
+                ORDER BY utc_date ASC, match_id ASC
+            """
         with self.db.engine.connect() as conn:
             params = {"limit": limit} if limit is not None else None
             df = pd.read_sql(text(query), conn, params=params)
         return self.canonicalize_matches(df, finished_only=True)
+
+    def count_finished_matches(self) -> int:
+        """Count completed matches before allocating live feature history."""
+        with self.db.engine.connect() as conn:
+            return int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM matches WHERE status = 'FINISHED'")
+                ).scalar_one()
+            )
 
     @staticmethod
     def canonicalize_matches(df: pd.DataFrame, *, finished_only: bool = False) -> pd.DataFrame:
@@ -289,19 +313,33 @@ class FeaturePipeline:
             return matches
         return self.build_features(matches)
 
-    def build_fixtures_predict_set(self) -> pd.DataFrame:
+    def build_fixtures_predict_set(self, max_matches: int | None = None) -> pd.DataFrame:
         """Build upcoming fixtures against immutable finished history."""
+        if max_matches is not None and not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
+            raise ValueError(f"max_matches must be between 1 and {MAX_PREDICTION_BATCH_SIZE}")
+        query = "SELECT * FROM matches WHERE status IN ('SCHEDULED', 'TIMED') ORDER BY utc_date ASC"
+        params = None
+        if max_matches is not None:
+            query += " LIMIT :max_matches"
+            params = {"max_matches": max_matches}
         with self.db.engine.connect() as conn:
-            fixtures = pd.read_sql(
-                text(
-                    "SELECT * FROM matches WHERE status IN ('SCHEDULED', 'TIMED') "
-                    "ORDER BY utc_date ASC"
-                ),
-                conn,
-            )
+            fixtures = pd.read_sql(text(query), conn, params=params)
         if fixtures.empty:
             return fixtures
-        history = self.load_finished_matches()
+        history_count = self.count_finished_matches()
+        if history_count > MAX_FEATURE_HISTORY_MATCHES:
+            raise FeatureHistoryLimitExceeded(
+                f"{history_count} finished matches exceeds the operational ceiling of "
+                f"{MAX_FEATURE_HISTORY_MATCHES}; live features require a persisted temporal-state "
+                "checkpoint before generation can continue"
+            )
+        history = self.load_finished_matches(limit=MAX_FEATURE_HISTORY_MATCHES + 1)
+        if len(history) > MAX_FEATURE_HISTORY_MATCHES:
+            raise FeatureHistoryLimitExceeded(
+                f"{len(history)} finished matches exceeds the operational ceiling of "
+                f"{MAX_FEATURE_HISTORY_MATCHES}; live features require a persisted temporal-state "
+                "checkpoint before generation can continue"
+            )
         combined = pd.concat(
             [history.drop(columns=["row_key"], errors="ignore"), fixtures], ignore_index=True
         )

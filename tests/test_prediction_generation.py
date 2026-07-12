@@ -96,3 +96,21 @@ def test_generation_rerun_does_not_erase_recorded_result(tmp_path: Path) -> None
             text("SELECT actual_winner, correct FROM predictions_log WHERE match_id = 501")
         ).one()
     assert tuple(row) == ("HOME_TEAM", True)
+
+
+def test_preview_generation_returns_predictions_without_writing(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'preview-generation.db'}"
+    migrate_database(url)
+    database = Database(url)
+
+    predictions = get_predictions(
+        database=database,
+        bundle=Bundle(),
+        pipeline=Pipeline(),
+        persist=False,
+        max_matches=1,
+    )
+
+    assert len(predictions) == 1
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0

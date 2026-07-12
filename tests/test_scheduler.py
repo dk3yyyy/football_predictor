@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
+
 import pytest
 
+from config import settings
 from scheduler import (
     JobExecutionError,
     JobResult,
     build_scheduler,
     job_fixtures,
     job_squad_stats,
+    on_job_error,
     run_job,
 )
 
@@ -61,6 +66,15 @@ class PartialStatsScraper:
         }
 
 
+class RecordingStatsScraper:
+    def __init__(self) -> None:
+        self.seasons: list[int] = []
+
+    def scrape_all_stats(self, league_key: str, season: int) -> dict[str, list[dict]]:
+        self.seasons.append(season)
+        return {"xg": [], "possession": [], "defense": []}
+
+
 def test_fixture_job_returns_observable_counts() -> None:
     result = job_fixtures(
         RecordingDatabase(),
@@ -76,6 +90,15 @@ def test_fixture_job_returns_observable_counts() -> None:
         rows_written=1,
         failures=(),
     )
+
+
+def test_fixture_job_resolves_leagues_when_the_job_runs(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "LEAGUES", {"serie_a": "SA"})
+
+    result = job_fixtures(RecordingDatabase(), FixtureScraper())
+
+    assert result.attempted == 1
+    assert result.rows_written == 0
 
 
 def test_fixture_job_raises_observable_partial_failure() -> None:
@@ -106,6 +129,26 @@ def test_squad_stats_partial_failure_is_raised_with_result() -> None:
     assert caught.value.result.failures == ("serie_a",)
 
 
+def test_squad_stats_resolves_current_season_when_the_job_runs(monkeypatch) -> None:
+    scraper = RecordingStatsScraper()
+    configured_values: list[str | None] = []
+    monkeypatch.setenv("FOOTBALL_CURRENT_SEASON", "2031")
+    monkeypatch.setattr(
+        settings,
+        "parse_current_season",
+        lambda value: configured_values.append(value) or 2031,
+    )
+
+    job_squad_stats(
+        RecordingDatabase(),
+        scraper,
+        leagues={"premier_league": "PL"},
+    )
+
+    assert scraper.seasons == [2031]
+    assert configured_values == ["2031"]
+
+
 def test_scheduler_jobs_are_non_overlapping_coalesced_and_replaceable() -> None:
     scheduler = build_scheduler(
         jobs={"fixtures": lambda: JobResult("fixtures", 0, 0, 0, 0)},
@@ -118,6 +161,30 @@ def test_scheduler_jobs_are_non_overlapping_coalesced_and_replaceable() -> None:
     assert job.max_instances == 1
     assert job.coalesce is True
     assert job.misfire_grace_time == 300
+
+
+def test_scheduler_honours_an_explicitly_empty_configuration() -> None:
+    scheduler = build_scheduler(jobs={}, schedule={})
+
+    assert scheduler.get_jobs() == []
+
+
+def test_scheduler_resolves_schedule_when_it_is_built(monkeypatch) -> None:
+    result = JobResult("fixtures", 0, 0, 0, 0)
+    monkeypatch.setattr(settings, "SCHEDULE", {"fixtures": "15 3 * * *"})
+
+    scheduler = build_scheduler(jobs={"fixtures": lambda: result})
+
+    assert [job.id for job in scheduler.get_jobs()] == ["fixtures"]
+
+
+def test_scheduler_error_listener_exposes_job_failures(caplog) -> None:
+    event = SimpleNamespace(job_id="fixtures", exception=RuntimeError("upstream unavailable"))
+
+    with caplog.at_level(logging.ERROR, logger="scheduler"):
+        on_job_error(event)
+
+    assert "Job 'fixtures' failed: upstream unavailable" in caplog.text
 
 
 def test_run_job_rejects_unknown_names_and_returns_result() -> None:
