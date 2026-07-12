@@ -64,6 +64,39 @@ def _feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return pipeline.compute_elo_ratings(featured, k_factor=20, initial_elo=1500.0)
 
 
+def _family_features(frame: pd.DataFrame, family: str) -> pd.DataFrame:
+    pipeline = _pipeline()
+    canonical = pipeline.canonicalize_matches(frame)
+    if family in {"rolling_form", "rest"}:
+        featured = pipeline.compute_rolling_stats(canonical, window=5)
+    elif family == "head_to_head":
+        featured = pipeline.compute_h2h_stats(canonical, window=5)
+    elif family == "elo":
+        featured = pipeline.compute_elo_ratings(canonical, k_factor=20, initial_elo=1500.0)
+    else:
+        raise AssertionError(f"unknown temporal feature family: {family}")
+
+    if family == "rolling_form":
+        columns = [
+            column
+            for column in featured.columns
+            if column.startswith(("home_rolling_", "away_rolling_", "home_home_", "away_away_"))
+            or column in {"home_history_count", "away_history_count"}
+        ]
+    elif family == "rest":
+        columns = [
+            "home_days_rest",
+            "home_rest_missing",
+            "away_days_rest",
+            "away_rest_missing",
+        ]
+    elif family == "head_to_head":
+        columns = ["home_h2h_points", "away_h2h_points", "h2h_draws", "h2h_count"]
+    else:
+        columns = ["home_elo", "away_elo", "elo_diff"]
+    return featured.set_index("row_key")[columns].sort_index()
+
+
 def test_canonical_contract_sorts_stably_and_rejects_duplicate_row_keys() -> None:
     pipeline = _pipeline()
     shuffled = _matches().sample(frac=1, random_state=7)
@@ -103,60 +136,70 @@ def test_form_features_use_only_strictly_prior_matches() -> None:
     pd.testing.assert_frame_equal(before_future, after_future)
 
 
-def test_all_temporal_features_are_keyed_and_obey_as_of_invariants() -> None:
+@pytest.mark.parametrize("family", ["rolling_form", "rest", "head_to_head", "elo"])
+def test_each_temporal_feature_family_is_keyed_and_causal(family: str) -> None:
     matches = _matches()
-    baseline = _feature_frame(matches)
-    raw_columns = set(_pipeline().canonicalize_matches(matches).columns)
-    feature_columns = sorted(set(baseline.columns) - raw_columns)
+    baseline = _family_features(matches, family)
 
-    shuffled = _feature_frame(matches.sample(frac=1, random_state=23))
-    pd.testing.assert_frame_equal(
-        baseline.set_index("row_key")[feature_columns].sort_index(),
-        shuffled.set_index("row_key")[feature_columns].sort_index(),
-    )
+    shuffled = _family_features(matches.sample(frac=1, random_state=23), family)
+    pd.testing.assert_frame_equal(baseline, shuffled)
 
     for position, row in matches.iterrows():
         changed = matches.copy()
         replacement = (1, 1, "DRAW") if row["winner"] != "DRAW" else (3, 0, "HOME_TEAM")
         changed.loc[position, ["home_goals_ft", "away_goals_ft", "winner"]] = replacement
-        changed_features = _feature_frame(changed)
+        changed_features = _family_features(changed, family)
         key = f"test:{row['match_id']}"
         pd.testing.assert_series_equal(
-            baseline.set_index("row_key").loc[key, feature_columns],
-            changed_features.set_index("row_key").loc[key, feature_columns],
-            check_names=False,
+            baseline.loc[key], changed_features.loc[key], check_names=False
         )
 
-    without_future = _feature_frame(matches.loc[matches["match_id"] <= 5])
-    pd.testing.assert_frame_equal(
-        baseline.loc[baseline["match_id"] <= 5].set_index("row_key")[feature_columns],
-        without_future.set_index("row_key")[feature_columns],
-    )
+    prior_keys = [f"test:{match_id}" for match_id in range(1, 6)]
+    without_future = _family_features(matches.loc[matches["match_id"] <= 5], family)
+    future_changed = matches.copy()
+    future_changed.loc[
+        future_changed["match_id"] > 5, ["home_goals_ft", "away_goals_ft", "winner"]
+    ] = [9, 0, "HOME_TEAM"]
+    mutated_future = _family_features(future_changed, family)
+    pd.testing.assert_frame_equal(baseline.loc[prior_keys], without_future.loc[prior_keys])
+    pd.testing.assert_frame_equal(baseline.loc[prior_keys], mutated_future.loc[prior_keys])
 
-    tied = matches.copy()
-    tied.loc[tied["match_id"].isin([1, 2]), "utc_date"] = "2024-01-01T15:00:00Z"
-    tied_baseline = _feature_frame(tied)
-    tied_changed = tied.copy()
-    tied_changed.loc[
-        tied_changed["match_id"] == 1, ["home_goals_ft", "away_goals_ft", "winner"]
-    ] = [
-        0,
-        2,
-        "AWAY_TEAM",
-    ]
-    tied_changed.loc[
-        tied_changed["match_id"] == 2, ["home_goals_ft", "away_goals_ft", "winner"]
-    ] = [
-        3,
+
+@pytest.mark.parametrize("family", ["rolling_form", "rest", "head_to_head", "elo"])
+def test_same_timestamp_matches_share_one_pre_timestamp_state(family: str) -> None:
+    tied = _matches().iloc[:3].copy()
+    tied.loc[tied["match_id"].isin([2, 3]), "utc_date"] = "2024-01-08T15:00:00Z"
+    tied_keys = ["test:2", "test:3"]
+    baseline = _family_features(tied, family)
+
+    permuted = _family_features(tied.iloc[[2, 0, 1]], family)
+    pd.testing.assert_frame_equal(baseline.loc[tied_keys], permuted.loc[tied_keys])
+
+    changed = tied.copy()
+    changed.loc[changed["match_id"] == 2, ["home_goals_ft", "away_goals_ft", "winner"]] = [
+        4,
         0,
         "HOME_TEAM",
     ]
-    tied_after = _feature_frame(tied_changed)
-    tied_keys = ["test:1", "test:2"]
-    pd.testing.assert_frame_equal(
-        tied_baseline.set_index("row_key").loc[tied_keys, feature_columns],
-        tied_after.set_index("row_key").loc[tied_keys, feature_columns],
-    )
+    changed.loc[changed["match_id"] == 3, ["home_goals_ft", "away_goals_ft", "winner"]] = [
+        0,
+        5,
+        "AWAY_TEAM",
+    ]
+    changed_features = _family_features(changed, family)
+    pd.testing.assert_frame_equal(baseline.loc[tied_keys], changed_features.loc[tied_keys])
+
+    if family == "rolling_form":
+        assert baseline.loc["test:2", "away_history_count"] == 1
+        assert baseline.loc["test:3", "home_history_count"] == 1
+    elif family == "rest":
+        assert baseline.loc["test:2", "away_days_rest"] == 7
+        assert baseline.loc["test:3", "home_days_rest"] == 7
+    elif family == "head_to_head":
+        assert baseline.loc[tied_keys, "h2h_count"].tolist() == [0, 0]
+    else:
+        assert baseline.loc["test:2", "away_elo"] == 1510
+        assert baseline.loc["test:3", "home_elo"] == 1510
 
 
 def test_rest_and_venue_form_have_explicit_prior_history() -> None:

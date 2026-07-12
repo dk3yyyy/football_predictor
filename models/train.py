@@ -440,6 +440,10 @@ def compute_classification_metrics(
     train = np.asarray(y_train, dtype=int)
     truth = np.asarray(y_test, dtype=int)
     probabilities = np.asarray(probabilities, dtype=float)
+    if train.size == 0:
+        raise ValueError("training labels cannot be empty")
+    if truth.size == 0:
+        raise ValueError("evaluation labels cannot be empty")
     if probabilities.shape != (len(truth), len(LABEL_ORDER)):
         raise ValueError("probability matrix must have one column for each fixed label")
     row_sums = probabilities.sum(axis=1)
@@ -554,6 +558,7 @@ def train_outcome_model(
         split.train["away_goals_ft"],
         split.train["utc_date"],
         split.train["row_key"],
+        estimator_factory=_goal_estimator,
         min_train_rows=min_train_rows,
     )
     oof_train = split.train.merge(oof, on="row_key", how="inner", validate="one_to_one")

@@ -326,6 +326,82 @@ def test_metrics_include_proper_scores_calibration_and_train_only_baselines() ->
     assert metrics["calibration"]["maximum_ece"] == pytest.approx(max(expected_ece.values()))
 
 
+def test_metric_arithmetic_honors_bin_edges_and_fixed_classes_without_metadata() -> None:
+    y_train = np.array([0, 0, 0, 1, 2])
+    y_test = np.array([0, 0, 2, 2, 0])
+    probabilities = np.array(
+        [
+            [1.00, 0.00, 0.00],
+            [0.50, 0.25, 0.25],
+            [0.25, 0.25, 0.50],
+            [0.00, 0.25, 0.75],
+            [0.25, 0.75, 0.00],
+        ],
+        dtype=float,
+    )
+    metrics = compute_classification_metrics(y_train, y_test, probabilities, n_bins=4)
+
+    one_hot = np.zeros_like(probabilities)
+    one_hot[np.arange(len(y_test)), y_test] = 1.0
+    priors = np.array([3 / 5, 1 / 5, 1 / 5])
+    expected_log_loss = (
+        -sum(np.log(probabilities[index, label]) for index, label in enumerate(y_test)) / 5
+    )
+    expected_prior_log_loss = -sum(np.log(priors[label]) for label in y_test) / 5
+    expected_brier = np.square(probabilities - one_hot).sum() / 5
+    expected_prior_brier = np.square(np.tile(priors, (5, 1)) - one_hot).sum() / 5
+
+    expected_ece: dict[str, float] = {}
+    bin_edges = [0.0, 0.25, 0.50, 0.75, 1.0]
+    for class_id, class_name in enumerate(["AWAY", "DRAW", "HOME"]):
+        confidence = probabilities[:, class_id]
+        class_truth = (y_test == class_id).astype(float)
+        ece = 0.0
+        for bin_index in range(4):
+            lower = bin_edges[bin_index]
+            upper = bin_edges[bin_index + 1]
+            in_bin = (confidence >= lower) & (
+                (confidence <= upper) if bin_index == 3 else (confidence < upper)
+            )
+            if in_bin.any():
+                ece += (
+                    in_bin.sum()
+                    / len(y_test)
+                    * abs(
+                        class_truth[in_bin].sum() / in_bin.sum()
+                        - confidence[in_bin].sum() / in_bin.sum()
+                    )
+                )
+        expected_ece[class_name] = ece
+
+    assert metrics["class_support"] == [3, 0, 2]
+    assert metrics["training_class_priors"] == pytest.approx(priors)
+    assert metrics["log_loss"] == pytest.approx(expected_log_loss)
+    assert metrics["multiclass_brier"] == pytest.approx(expected_brier)
+    assert metrics["prior_log_loss"] == pytest.approx(expected_prior_log_loss)
+    assert metrics["prior_multiclass_brier"] == pytest.approx(expected_prior_brier)
+    assert metrics["calibration"]["bins"] == 4
+    assert metrics["calibration"]["classwise_ece"] == pytest.approx(expected_ece)
+    assert metrics["calibration"]["maximum_ece"] == pytest.approx(max(expected_ece.values()))
+
+
+@pytest.mark.parametrize(
+    ("y_train", "y_test", "probabilities", "message"),
+    [
+        (np.array([], dtype=int), np.array([0]), np.array([[1.0, 0.0, 0.0]]), "training labels"),
+        (np.array([0, 1, 2]), np.array([], dtype=int), np.empty((0, 3)), "evaluation labels"),
+    ],
+)
+def test_metric_arithmetic_rejects_empty_windows_without_fake_values(
+    y_train: np.ndarray,
+    y_test: np.ndarray,
+    probabilities: np.ndarray,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        compute_classification_metrics(y_train, y_test, probabilities)
+
+
 @pytest.mark.filterwarnings(
     "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning"
 )
