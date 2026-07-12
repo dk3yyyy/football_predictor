@@ -28,6 +28,16 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "no credentials or network access" in readme.lower()
 
 
+def test_authenticated_preview_uses_the_prompted_mutation_key() -> None:
+    readme = (ROOT / "README.md").read_text()
+    mutation_key_reference = "$" + "{MUTATION_KEY}"
+    redacted_placeholder = "*" * 3
+
+    assert "read -rsp 'Mutation key: ' MUTATION_KEY" in readme
+    assert f'-H "Authorization: Bearer {mutation_key_reference}"' in readme
+    assert f'-H "Authorization: Bearer {redacted_placeholder}"' not in readme
+
+
 def test_documented_make_commands_exist() -> None:
     readme = (ROOT / "README.md").read_text()
     documented = set(re.findall(r"\bmake ([a-zA-Z0-9_-]+)", readme))
