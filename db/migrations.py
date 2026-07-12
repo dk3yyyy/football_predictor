@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from importlib import resources
 from pathlib import Path
 
 from alembic import command
@@ -12,7 +13,6 @@ from sqlalchemy import create_engine, text
 from config.settings import DATABASE_URL
 
 HEAD_REVISION = "0001_harden"
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _prepare_sqlite_migration(url: str) -> None:
@@ -54,9 +54,9 @@ def _prepare_sqlite_migration(url: str) -> None:
 def migrate_database(url: str = DATABASE_URL) -> str:
     """Upgrade ``url`` to the current schema without mutating on normal connection."""
     _prepare_sqlite_migration(url)
-    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config = Config()
     config.attributes["configure_logger"] = False
-    config.set_main_option("script_location", str(PROJECT_ROOT / "migrations"))
+    config.set_main_option("script_location", str(resources.files("migrations")))
     config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(config, "head")
     engine = create_engine(url, future=True)

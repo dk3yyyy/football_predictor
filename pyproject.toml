@@ -37,8 +37,11 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashboard*"]
+include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashboard*", "migrations*"]
 exclude = ["tests*", "*.tests"]
+
+[tool.setuptools.package-data]
+migrations = ["script.py.mako"]
 
 [tool.mypy]
 ignore_missing_imports = true
