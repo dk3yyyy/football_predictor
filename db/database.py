@@ -395,10 +395,6 @@ class Database:
 
     def _prepare_prediction(self, record: dict) -> dict:
         record = {**record}
-        record.setdefault(
-            "artifact_id",
-            f"legacy:{record.get('model_name', '')}:{record.get('model_version', '')}",
-        )
         required = (
             "match_id",
             "model_name",

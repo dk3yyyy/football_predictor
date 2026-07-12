@@ -2,32 +2,44 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from importlib import resources
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import CheckConstraint, UniqueConstraint, create_engine, inspect, text
 
 from config.settings import DATABASE_URL
 from db.database import metadata as application_metadata
 
 HEAD_REVISION = "0002_artifact_identity"
 EXPECTED_COLUMNS = {
-    table_name: frozenset(column.name for column in table.columns)
+    table_name: {
+        column.name: (str(column.type).upper(), column.nullable) for column in table.columns
+    }
+    for table_name, table in application_metadata.tables.items()
+}
+EXPECTED_PRIMARY_KEYS = {
+    table_name: tuple(column.name for column in table.primary_key.columns)
     for table_name, table in application_metadata.tables.items()
 }
 EXPECTED_UNIQUE_CONSTRAINTS = {
-    "matches": {"uq_match_source"},
-    "standings": {"uq_standing_snapshot"},
-    "teams": set(),
-    "xg_stats": {"uq_xg_snapshot"},
-    "odds": {"uq_odds_snapshot"},
-    "predictions_log": {"uq_prediction_identity"},
+    table_name: {
+        str(constraint.name): tuple(column.name for column in constraint.columns)
+        for constraint in table.constraints
+        if isinstance(constraint, UniqueConstraint) and constraint.name
+    }
+    for table_name, table in application_metadata.tables.items()
 }
 EXPECTED_CHECK_CONSTRAINTS = {
-    "predictions_log": {"ck_prediction_run_kind", "ck_prediction_actual_winner"}
+    table_name: {
+        str(constraint.name): re.sub(r"[\s\"`\[\]]+", "", str(constraint.sqltext)).lower()
+        for constraint in table.constraints
+        if isinstance(constraint, CheckConstraint) and constraint.name
+    }
+    for table_name, table in application_metadata.tables.items()
 }
 
 
@@ -39,32 +51,69 @@ def validate_schema_connection(connection) -> None:
     required_tables = set(EXPECTED_COLUMNS) | {"alembic_version"}
     if missing_tables := required_tables - tables:
         errors.append(f"missing tables: {sorted(missing_tables)}")
-    for table_name, required_columns in EXPECTED_COLUMNS.items():
+    for table_name, expected_columns in EXPECTED_COLUMNS.items():
         if table_name not in tables:
             continue
-        columns = {column["name"] for column in inspector.get_columns(table_name)}
-        if missing_columns := required_columns - columns:
+        columns = {column["name"]: column for column in inspector.get_columns(table_name)}
+        if missing_columns := expected_columns.keys() - columns.keys():
             errors.append(f"{table_name} missing columns: {sorted(missing_columns)}")
-    for table_name, expected_names in EXPECTED_UNIQUE_CONSTRAINTS.items():
+        for column_name, (expected_type, expected_nullable) in expected_columns.items():
+            if column_name not in columns:
+                continue
+            actual = columns[column_name]
+            actual_type = str(actual["type"]).upper()
+            nullable_differs = (
+                column_name not in EXPECTED_PRIMARY_KEYS[table_name]
+                and actual["nullable"] != expected_nullable
+            )
+            if actual_type != expected_type or nullable_differs:
+                errors.append(
+                    f"{table_name}.{column_name} definition differs: expected "
+                    f"{expected_type} nullable={expected_nullable}, found "
+                    f"{actual_type} nullable={actual['nullable']}"
+                )
+        actual_primary_key = tuple(
+            inspector.get_pk_constraint(table_name).get("constrained_columns") or ()
+        )
+        if actual_primary_key != EXPECTED_PRIMARY_KEYS[table_name]:
+            errors.append(
+                f"{table_name} primary key differs: expected "
+                f"{EXPECTED_PRIMARY_KEYS[table_name]}, found {actual_primary_key}"
+            )
+    for table_name, expected_unique_constraints in EXPECTED_UNIQUE_CONSTRAINTS.items():
         if table_name not in tables:
             continue
-        actual_names = {
-            constraint["name"]
+        actual_unique_constraints = {
+            str(constraint["name"]): tuple(constraint.get("column_names") or ())
             for constraint in inspector.get_unique_constraints(table_name)
             if constraint.get("name")
         }
-        if missing_names := expected_names - actual_names:
+        if missing_names := expected_unique_constraints.keys() - actual_unique_constraints.keys():
             errors.append(f"{table_name} missing unique constraints: {sorted(missing_names)}")
-    for table_name, expected_names in EXPECTED_CHECK_CONSTRAINTS.items():
+        for name, unique_columns in expected_unique_constraints.items():
+            if (
+                name in actual_unique_constraints
+                and actual_unique_constraints[name] != unique_columns
+            ):
+                errors.append(
+                    f"{table_name} unique constraint {name} differs: expected "
+                    f"{unique_columns}, found {actual_unique_constraints[name]}"
+                )
+    for table_name, expected_check_constraints in EXPECTED_CHECK_CONSTRAINTS.items():
         if table_name not in tables:
             continue
-        actual_names = {
-            constraint["name"]
+        actual_check_constraints = {
+            str(constraint["name"]): re.sub(
+                r"[\s\"`\[\]]+", "", str(constraint.get("sqltext", ""))
+            ).lower()
             for constraint in inspector.get_check_constraints(table_name)
             if constraint.get("name")
         }
-        if missing_names := expected_names - actual_names:
+        if missing_names := expected_check_constraints.keys() - actual_check_constraints.keys():
             errors.append(f"{table_name} missing check constraints: {sorted(missing_names)}")
+        for name, expected_sql in expected_check_constraints.items():
+            if name in actual_check_constraints and actual_check_constraints[name] != expected_sql:
+                errors.append(f"{table_name} check constraint {name} differs")
     if errors:
         raise RuntimeError("schema compatibility validation failed: " + "; ".join(errors))
 

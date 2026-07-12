@@ -82,6 +82,7 @@ def bootstrap_demo_data(url: str | None = None) -> dict[str, int]:
                 "model_version": "fixture-v1",
                 "run_kind": "demo",
                 "run_id": "synthetic-fixture-v1",
+                "artifact_id": "synthetic-fixture-v1",
                 "pred_home_win": probabilities[0],
                 "pred_draw": probabilities[1],
                 "pred_away_win": probabilities[2],

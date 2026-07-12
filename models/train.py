@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -41,14 +42,32 @@ REQUIRED_PROVENANCE_FIELDS = frozenset(
     {
         "model_name",
         "model_version",
+        "trainer_version",
         "training_cutoff",
         "build_id",
         "code_revision",
         "source_tree_hash",
+        "feature_names",
+        "outcome_feature_names",
         "estimator_parameters",
         "data_coverage",
         "frozen_manifest_hash",
+        "seed",
     }
+)
+BUILD_MANIFEST_FIELDS = (
+    "schema_version",
+    "model_name",
+    "model_version",
+    "trainer_version",
+    "code_revision",
+    "source_tree_hash",
+    "feature_names",
+    "outcome_feature_names",
+    "estimator_parameters",
+    "data_coverage",
+    "frozen_manifest_hash",
+    "seed",
 )
 
 MODEL_FEATURES = [
@@ -535,6 +554,110 @@ def save_model_bundle(bundle: ModelBundle, path: str | Path = MODEL_BUNDLE_PATH)
     return destination
 
 
+def _parse_utc_provenance_timestamp(value: object, field: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"model bundle provenance field {field} is malformed")
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"model bundle provenance field {field} is malformed") from exc
+    if timestamp.tzinfo is None or timestamp.utcoffset() != timezone.utc.utcoffset(timestamp):
+        raise ValueError(f"model bundle provenance field {field} must be UTC")
+    return timestamp
+
+
+def _validate_string_list(value: object, field: str) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item.strip() for item in value)
+    ):
+        raise ValueError(f"model bundle provenance field {field} is malformed")
+    if "unavailable" in value and value != ["unavailable"]:
+        raise ValueError(f"model bundle provenance field {field} has an invalid sentinel")
+    return value
+
+
+def _validate_estimator_parameters(value: object) -> None:
+    expected_groups = {"goal_model", "outcome_model", "calibration"}
+    if not isinstance(value, dict) or set(value) != expected_groups:
+        raise ValueError("model bundle provenance estimator_parameters is malformed")
+    for group in expected_groups:
+        parameters = value[group]
+        if not isinstance(parameters, list) or not parameters:
+            raise ValueError("model bundle provenance estimator_parameters is malformed")
+        names: list[str] = []
+        for parameter in parameters:
+            if not isinstance(parameter, dict) or set(parameter) != {"name", "value"}:
+                raise ValueError("model bundle provenance estimator_parameters is malformed")
+            name = parameter["name"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("model bundle provenance estimator_parameters is malformed")
+            names.append(name)
+            try:
+                json.dumps(parameter["value"], allow_nan=False, sort_keys=True)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "model bundle provenance estimator_parameters is malformed"
+                ) from exc
+        if names != sorted(names) or len(names) != len(set(names)):
+            raise ValueError("model bundle provenance estimator_parameters must be ordered")
+
+
+def _validate_data_coverage(value: object) -> None:
+    expected_fields = {"sources", "competitions", "seasons", "start", "end"}
+    if not isinstance(value, dict) or set(value) != expected_fields:
+        raise ValueError("model bundle provenance data_coverage is malformed")
+    for field in ("sources", "competitions", "seasons"):
+        values = _validate_string_list(value[field], f"data_coverage.{field}")
+        if values != sorted(set(values)):
+            raise ValueError(f"model bundle provenance data_coverage.{field} must be ordered")
+    start = _parse_utc_provenance_timestamp(value["start"], "data_coverage.start")
+    end = _parse_utc_provenance_timestamp(value["end"], "data_coverage.end")
+    if start > end:
+        raise ValueError("model bundle provenance data_coverage range is malformed")
+
+
+def _provenance_build_id(metadata: dict[str, Any]) -> str:
+    manifest = {field: metadata[field] for field in BUILD_MANIFEST_FIELDS}
+    return hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
+    metadata = bundle.metadata
+    if missing := REQUIRED_PROVENANCE_FIELDS - metadata.keys():
+        raise ValueError(f"model bundle provenance is incomplete: {sorted(missing)}")
+    for field in ("model_name", "model_version", "trainer_version"):
+        if not isinstance(metadata[field], str) or not metadata[field].strip():
+            raise ValueError(f"model bundle provenance field {field} is malformed")
+    revision = metadata["code_revision"]
+    if revision != "unavailable" and (
+        not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40,64}", revision) is None
+    ):
+        raise ValueError("model bundle provenance field code_revision is malformed")
+    for field in ("build_id", "source_tree_hash", "frozen_manifest_hash"):
+        if re.fullmatch(r"[0-9a-f]{64}", str(metadata[field])) is None:
+            raise ValueError(f"model bundle provenance field {field} is malformed")
+    _parse_utc_provenance_timestamp(metadata["training_cutoff"], "training_cutoff")
+    feature_names = _validate_string_list(metadata["feature_names"], "feature_names")
+    outcome_feature_names = _validate_string_list(
+        metadata["outcome_feature_names"], "outcome_feature_names"
+    )
+    if (
+        feature_names != bundle.feature_names
+        or outcome_feature_names != bundle.outcome_feature_names
+    ):
+        raise ValueError("model bundle provenance feature schema does not match the artifact")
+    if not isinstance(metadata["seed"], int) or isinstance(metadata["seed"], bool):
+        raise ValueError("model bundle provenance field seed is malformed")
+    _validate_estimator_parameters(metadata["estimator_parameters"])
+    _validate_data_coverage(metadata["data_coverage"])
+    if metadata["build_id"] != _provenance_build_id(metadata):
+        raise ValueError("model bundle provenance build_id does not match its manifest")
+
+
 def load_model_bundle(path: str | Path = MODEL_BUNDLE_PATH) -> ModelBundle:
     artifact = Path(path)
     verify_model_bundle_checksum(artifact)
@@ -543,11 +666,7 @@ def load_model_bundle(path: str | Path = MODEL_BUNDLE_PATH) -> ModelBundle:
         raise ValueError("artifact is not a compatible ModelBundle")
     if bundle.metadata.get("schema_version") != MODEL_SCHEMA_VERSION:
         raise ValueError("model bundle schema version is not supported")
-    if missing := REQUIRED_PROVENANCE_FIELDS - bundle.metadata.keys():
-        raise ValueError(f"model bundle provenance is incomplete: {sorted(missing)}")
-    for field in ("build_id", "source_tree_hash", "frozen_manifest_hash"):
-        if re.fullmatch(r"[0-9a-f]{64}", str(bundle.metadata[field])) is None:
-            raise ValueError(f"model bundle provenance field {field} is malformed")
+    _validate_model_bundle_provenance(bundle)
     return bundle
 
 
@@ -627,6 +746,8 @@ def _source_tree_hash() -> str:
 
 
 def _parameter_value(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (list, tuple)):
@@ -734,8 +855,8 @@ def train_outcome_model(
         "goal_model": _ordered_estimator_parameters(_goal_estimator()),
         "outcome_model": _ordered_estimator_parameters(_classifier()),
         "calibration": [
-            {"name": "method", "value": "sigmoid"},
             {"name": "base_estimator", "value": "sklearn.frozen.FrozenEstimator"},
+            {"name": "method", "value": "sigmoid"},
         ],
     }
     data_coverage = _data_coverage(frame)
@@ -753,9 +874,7 @@ def train_outcome_model(
         "frozen_manifest_hash": holdout_contract["manifest_content_hash"],
         "seed": RANDOM_SEED,
     }
-    build_id = hashlib.sha256(
-        json.dumps(build_manifest, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    build_id = _provenance_build_id(build_manifest)
     metadata: dict[str, Any] = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",

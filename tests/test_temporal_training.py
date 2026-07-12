@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -52,6 +54,61 @@ class RecordingLogisticRegression(LogisticRegression):
         type(self).fit_inputs.append(np.asarray(X).copy())
         type(self).fit_targets.append(np.asarray(y).copy())
         return super().fit(X, y, sample_weight=sample_weight)
+
+
+def _valid_provenance() -> dict[str, object]:
+    outcome_features = MODEL_FEATURES + [
+        "predicted_home_goals",
+        "predicted_away_goals",
+        "predicted_goal_diff",
+    ]
+    metadata: dict[str, object] = {
+        "schema_version": MODEL_SCHEMA_VERSION,
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "3.0.0",
+        "trainer_version": "3.0.0",
+        "training_cutoff": "2024-01-31T00:00:00+00:00",
+        "code_revision": "unavailable",
+        "source_tree_hash": "b" * 64,
+        "feature_names": MODEL_FEATURES,
+        "outcome_feature_names": outcome_features,
+        "estimator_parameters": {
+            "goal_model": [{"name": "seed", "value": 42}],
+            "outcome_model": [{"name": "seed", "value": 42}],
+            "calibration": [{"name": "method", "value": "sigmoid"}],
+        },
+        "data_coverage": {
+            "sources": ["unavailable"],
+            "competitions": ["unavailable"],
+            "seasons": ["unavailable"],
+            "start": "2024-01-01T00:00:00+00:00",
+            "end": "2024-01-31T00:00:00+00:00",
+        },
+        "frozen_manifest_hash": "c" * 64,
+        "seed": 42,
+    }
+    build_keys = (
+        "schema_version",
+        "model_name",
+        "model_version",
+        "trainer_version",
+        "code_revision",
+        "source_tree_hash",
+        "feature_names",
+        "outcome_feature_names",
+        "estimator_parameters",
+        "data_coverage",
+        "frozen_manifest_hash",
+        "seed",
+    )
+    metadata["build_id"] = hashlib.sha256(
+        json.dumps(
+            {key: metadata[key] for key in build_keys},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    return metadata
 
 
 def _timeline(size: int = 30) -> pd.DataFrame:
@@ -524,24 +581,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
 
 
 def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:
-    metadata = {
-        "schema_version": MODEL_SCHEMA_VERSION,
-        "model_name": "temporal-stacked-xgboost",
-        "model_version": "3.0.0",
-        "training_cutoff": "2024-01-31T00:00:00+00:00",
-        "build_id": "a" * 64,
-        "code_revision": "unavailable",
-        "source_tree_hash": "b" * 64,
-        "estimator_parameters": {"goal_model": [], "outcome_model": []},
-        "data_coverage": {
-            "sources": ["unavailable"],
-            "competitions": ["unavailable"],
-            "seasons": ["unavailable"],
-            "start": "2024-01-01T00:00:00+00:00",
-            "end": "2024-01-31T00:00:00+00:00",
-        },
-        "frozen_manifest_hash": "c" * 64,
-    }
+    metadata = _valid_provenance()
     bundle = ModelBundle(
         outcome_model={"kind": "outcome"},
         home_goal_model={"kind": "home"},
@@ -592,6 +632,54 @@ def test_model_bundle_load_rejects_incomplete_provenance(tmp_path: Path) -> None
     save_model_bundle(bundle, artifact)
 
     with pytest.raises(ValueError, match="provenance"):
+        load_model_bundle(artifact)
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("model_name", ""),
+        ("code_revision", ""),
+        ("training_cutoff", "not-a-timestamp"),
+        ("estimator_parameters", "not-ordered-parameters"),
+        ("data_coverage", "not-coverage"),
+    ],
+)
+def test_model_bundle_load_rejects_checksum_valid_malformed_provenance(
+    tmp_path: Path, field: str, invalid: object
+) -> None:
+    metadata = _valid_provenance()
+    metadata[field] = invalid
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / f"malformed-{field}.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="provenance"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_load_rejects_build_id_not_bound_to_manifest(tmp_path: Path) -> None:
+    metadata = _valid_provenance()
+    metadata["build_id"] = "a" * 64
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / "unbound-build.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="build_id"):
         load_model_bundle(artifact)
 
 

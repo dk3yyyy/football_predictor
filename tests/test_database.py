@@ -33,6 +33,7 @@ def _prediction(**overrides: object) -> dict:
         "model_version": "3.0.0",
         "run_kind": "live",
         "run_id": "live-2026-08-15",
+        "artifact_id": "artifact-default",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -40,6 +41,22 @@ def _prediction(**overrides: object) -> dict:
     }
     record.update(overrides)
     return record
+
+
+def _rewrite_prediction_schema(database_path: Path, old: str, new: str) -> None:
+    with sqlite3.connect(database_path) as connection:
+        schema = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='predictions_log'"
+        ).fetchone()[0]
+        assert old in schema
+        connection.execute("PRAGMA writable_schema = ON")
+        connection.execute(
+            "UPDATE sqlite_master SET sql = ? WHERE type='table' AND name='predictions_log'",
+            (schema.replace(old, new),),
+        )
+        connection.execute("PRAGMA writable_schema = OFF")
+        schema_version = connection.execute("PRAGMA schema_version").fetchone()[0]
+        connection.execute(f"PRAGMA schema_version = {schema_version + 1}")
 
 
 def test_database_construction_does_not_mutate_schema(tmp_path: Path) -> None:
@@ -67,6 +84,31 @@ def test_migration_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> N
     with sqlite3.connect(database_path) as connection:
         connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
         connection.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (HEAD_REVISION,))
+
+    with pytest.raises(RuntimeError, match="schema compatibility validation failed"):
+        migrate_database(_url(database_path))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "UNIQUE (match_id, model_name, model_version, run_kind, artifact_id)",
+            "UNIQUE (match_id)",
+        ),
+        (
+            "actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')",
+            "actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM', 'CANCELLED')",
+        ),
+        ("artifact_id VARCHAR(100) NOT NULL", "artifact_id VARCHAR(100)"),
+    ],
+)
+def test_migration_rejects_same_name_schema_definition_drift(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    database_path = tmp_path / "same-name-drift.db"
+    migrate_database(_url(database_path))
+    _rewrite_prediction_schema(database_path, old, new)
 
     with pytest.raises(RuntimeError, match="schema compatibility validation failed"):
         migrate_database(_url(database_path))
@@ -358,6 +400,26 @@ def test_prediction_identity_preserves_distinct_artifacts_and_retries_in_place(
         "correct": 2,
         "accuracy_pct": 100.0,
     }
+
+
+def test_prediction_storage_rejects_omitted_artifact_without_mutating_rows(
+    tmp_path: Path,
+) -> None:
+    url = _url(tmp_path / "missing-artifact.db")
+    migrate_database(url)
+    db = Database(url)
+    original_id = db.log_prediction(_prediction(artifact_id="artifact-a", run_id="attempt-a"))
+    missing_artifact = _prediction(run_id="attempt-b", pred_home_win=0.9)
+    missing_artifact.pop("artifact_id")
+
+    with pytest.raises(ValueError, match="artifact_id"):
+        db.log_prediction(missing_artifact)
+
+    with db.engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT id, artifact_id, run_id, pred_home_win FROM predictions_log")
+        ).all()
+    assert [tuple(row) for row in rows] == [(original_id, "artifact-a", "attempt-a", 0.5)]
 
 
 def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -> None:

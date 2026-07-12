@@ -63,6 +63,30 @@ def test_readiness_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> N
     assert response.json() == {"detail": "Database is not ready."}
 
 
+def test_readiness_rejects_same_name_constraint_definition_drift(tmp_path: Path) -> None:
+    database_path = tmp_path / "same-name-drift-api.db"
+    migrate_database(f"sqlite:///{database_path}")
+    with sqlite3.connect(database_path) as connection:
+        schema = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='predictions_log'"
+        ).fetchone()[0]
+        expected = "UNIQUE (match_id, model_name, model_version, run_kind, artifact_id)"
+        assert expected in schema
+        connection.execute("PRAGMA writable_schema = ON")
+        connection.execute(
+            "UPDATE sqlite_master SET sql = ? WHERE type='table' AND name='predictions_log'",
+            (schema.replace(expected, "UNIQUE (match_id)"),),
+        )
+        connection.execute("PRAGMA writable_schema = OFF")
+        schema_version = connection.execute("PRAGMA schema_version").fetchone()[0]
+        connection.execute(f"PRAGMA schema_version = {schema_version + 1}")
+
+    response = _client(Database(f"sqlite:///{database_path}")).get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database is not ready."}
+
+
 def test_generation_is_disabled_by_default(tmp_path: Path) -> None:
     client = _client(_database(tmp_path))
     response = client.post("/predictions/generate")
@@ -294,6 +318,7 @@ def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Pa
         "model_name": "model",
         "model_version": "1",
         "run_id": "run",
+        "artifact_id": "artifact-1",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
@@ -325,6 +350,7 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
         "model_name": "model",
         "model_version": "1",
         "run_id": "run",
+        "artifact_id": "artifact-1",
         "pred_home_win": 0.5,
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
