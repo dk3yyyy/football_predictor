@@ -209,7 +209,8 @@ def test_metrics_forwards_normalized_supported_mode(
 
     assert response.status_code == 200
     assert response.json()["run_kind"] == run_kind
-    assert calls == [("compatible-model.1", run_kind)]
+    expected_calls = [] if run_kind == "demo" else [("compatible-model.1", run_kind)]
+    assert calls == expected_calls
 
 
 def test_page_and_offset_types_accept_exact_bounds_and_reject_values_just_outside() -> None:

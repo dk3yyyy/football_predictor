@@ -250,6 +250,13 @@ def create_app(
     def get_metrics(
         parameters: Annotated[MetricsParameters, Query()],
     ) -> dict:
+        if parameters.run_kind == "demo":
+            return {
+                "model_name": parameters.model_name,
+                "run_kind": parameters.run_kind,
+                "message": "Synthetic demo rows are not performance evidence.",
+                **demo_notice(),
+            }
         accuracy = app.state.database.get_prediction_accuracy(
             parameters.model_name,
             run_kind=parameters.run_kind,
@@ -268,8 +275,6 @@ def create_app(
                 "correct_predictions": accuracy["correct"],
                 "accuracy_pct": accuracy["accuracy_pct"],
             }
-        if parameters.run_kind == "demo":
-            payload.update(demo_notice())
         return payload
 
     return app

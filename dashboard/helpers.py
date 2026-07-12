@@ -116,7 +116,7 @@ def load_prediction_rows(
     """Load one deterministic row per match within one explicit prediction scope."""
     evaluation_filter = ""
     if evaluated is True:
-        evaluation_filter = "AND actual_winner IS NOT NULL"
+        evaluation_filter = "AND actual_winner IS NOT NULL AND correct IS NOT NULL"
     elif evaluated is False:
         evaluation_filter = "AND actual_winner IS NULL"
     date_filter = "AND date(match_date) >= date(:from_date)" if from_date else ""

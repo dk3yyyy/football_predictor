@@ -15,7 +15,7 @@ Probabilities are uncertain estimates, not certainties or financial recommendati
 - Streamlit views that keep live, backtest and synthetic demo contexts separate
 - Deterministic, credential-free synthetic data for interface testing
 
-Python 3.11 through 3.14 is supported and tested in CI. The locked environment is managed with [uv](https://docs.astral.sh/uv/).
+CI is configured for Python 3.11 through 3.14. The locked environment is managed with [uv](https://docs.astral.sh/uv/).
 
 ## Installation
 
@@ -172,7 +172,7 @@ curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xg
 
 CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Enabling prediction generation requires both `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY`; callers must send it as a Bearer token.
 
-Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally accepts `backtest`, but currently reports only evaluated count, correct count and accuracy for one model/run kind; proper probabilistic metrics come from the frozen bundle and dashboard Evaluation page. `legacy` remains migration-only. API validation rejects unknown fields, unsupported run kinds and oversized requests.
+Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally accepts `backtest`, but reports evaluated count, correct count and accuracy only for non-demo live/backtest rows with complete outcomes; demo requests return provenance and a non-performance notice without synthetic accuracy. Proper probabilistic metrics come from the frozen bundle and dashboard Evaluation page. `legacy` remains migration-only. API validation rejects unknown fields, unsupported run kinds and oversized requests.
 
 ## Scheduler
 
@@ -221,7 +221,7 @@ uv run --locked --extra dev pytest \
 
 Football-data.org is the main authenticated fixture/result source. Other scraper modules are experimental and may be affected by site changes, robots policies, throttling or incomplete historical coverage. The project does not bundle third-party datasets.
 
-Schema changes use explicit Alembic migrations. A legacy SQLite database is copied to `*.pre-0001_harden.bak` before its first upgrade. Destructive downgrade is disabled; restore that backup to roll back. Importing the API, database or scheduler does not create tables.
+Schema changes use explicit Alembic migrations. Before the first legacy SQLite upgrade, SQLite's online backup API writes `*.pre-0001_harden.bak` with owner-only permissions and verifies its integrity, including committed WAL state. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
 
 Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=synthetic-demo-model`, `model_version=fixture-v1` and `run_kind=demo`. They are interface fixtures, not observations or model output.
 

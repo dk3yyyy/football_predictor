@@ -250,6 +250,47 @@ def _upgrade_legacy_predictions(bind) -> None:
     bind.execute(
         text("UPDATE predictions_log SET model_version = 'legacy' WHERE model_version IS NULL")
     )
+    if {"actual_winner", "correct"} <= columns:
+        bind.execute(
+            text(
+                """
+                UPDATE predictions_log AS prediction
+                SET actual_winner = COALESCE(
+                        prediction.actual_winner,
+                        (
+                            SELECT evaluated.actual_winner
+                            FROM predictions_log AS evaluated
+                            WHERE evaluated.match_id = prediction.match_id
+                              AND evaluated.model_name = prediction.model_name
+                              AND evaluated.model_version = prediction.model_version
+                              AND evaluated.run_kind = prediction.run_kind
+                              AND evaluated.actual_winner IS NOT NULL
+                            ORDER BY (evaluated.correct IS NOT NULL) DESC,
+                                     COALESCE(evaluated.created_at, '') DESC,
+                                     evaluated.id DESC
+                            LIMIT 1
+                        )
+                    ),
+                    correct = COALESCE(
+                        prediction.correct,
+                        (
+                            SELECT evaluated.correct
+                            FROM predictions_log AS evaluated
+                            WHERE evaluated.match_id = prediction.match_id
+                              AND evaluated.model_name = prediction.model_name
+                              AND evaluated.model_version = prediction.model_version
+                              AND evaluated.run_kind = prediction.run_kind
+                              AND evaluated.actual_winner IS NOT NULL
+                            ORDER BY (evaluated.correct IS NOT NULL) DESC,
+                                     COALESCE(evaluated.created_at, '') DESC,
+                                     evaluated.id DESC
+                            LIMIT 1
+                        )
+                    )
+                WHERE prediction.actual_winner IS NULL
+                """
+            )
+        )
     bind.execute(
         text(
             """

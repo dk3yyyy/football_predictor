@@ -146,13 +146,21 @@ def test_fixture_feature_generation_loads_complete_history_below_operational_cei
     database.upsert_matches(
         [
             {
+                "match_id": 98,
+                "source": "test",
+                "utc_date": "2020-09-01T15:00:00Z",
+                "status": "SCHEDULED",
+                "home_team_name": "A",
+                "away_team_name": "B",
+            },
+            {
                 "match_id": 99,
                 "source": "test",
                 "utc_date": "2026-09-01T15:00:00Z",
                 "status": "SCHEDULED",
                 "home_team_name": "A",
                 "away_team_name": "B",
-            }
+            },
         ]
     )
     pipeline = FeaturePipeline(database)

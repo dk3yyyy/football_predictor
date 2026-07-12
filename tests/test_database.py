@@ -87,6 +87,25 @@ def test_legacy_database_backup_is_owner_only(tmp_path: Path) -> None:
     assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
 
+def test_legacy_database_backup_includes_committed_wal_rows(tmp_path: Path) -> None:
+    database_path = tmp_path / "wal.db"
+    with sqlite3.connect(database_path) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("CREATE TABLE legacy_data (id INTEGER PRIMARY KEY, value TEXT)")
+        writer.commit()
+        writer.execute("INSERT INTO legacy_data (value) VALUES ('committed-in-wal')")
+        writer.commit()
+
+        migrate_database(_url(database_path))
+
+        backup_path = tmp_path / "wal.db.pre-0001_harden.bak"
+        with sqlite3.connect(backup_path) as backup:
+            assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert (
+                backup.execute("SELECT value FROM legacy_data").fetchone()[0] == "committed-in-wal"
+            )
+
+
 def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path: Path) -> None:
     url = _url(tmp_path / "legacy.db")
     db = Database(url)
@@ -102,6 +121,8 @@ def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path
                     pred_home_win FLOAT,
                     pred_draw FLOAT,
                     pred_away_win FLOAT,
+                    actual_winner VARCHAR(20),
+                    correct BOOLEAN,
                     created_at VARCHAR(30)
                 )
                 """
@@ -112,10 +133,10 @@ def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path
                 """
                 INSERT INTO predictions_log
                     (match_id, model_name, model_version, pred_home_win, pred_draw,
-                     pred_away_win, created_at)
+                     pred_away_win, actual_winner, correct, created_at)
                 VALUES
-                    (7, 'model', '1', 0.1, 0.2, 0.7, '2024-01-01'),
-                    (7, 'model', '1', 0.7, 0.2, 0.1, '2024-01-02')
+                    (7, 'model', '1', 0.1, 0.2, 0.7, 'AWAY_TEAM', 1, '2024-01-01'),
+                    (7, 'model', '1', 0.7, 0.2, 0.1, NULL, NULL, '2024-01-02')
                 """
             )
         )
@@ -126,12 +147,23 @@ def test_legacy_migration_deduplicates_without_claiming_live_provenance(tmp_path
     with db.engine.connect() as connection:
         rows = (
             connection.execute(
-                text("SELECT id, run_kind, pred_home_win FROM predictions_log WHERE match_id = 7")
+                text(
+                    "SELECT id, run_kind, pred_home_win, actual_winner, correct "
+                    "FROM predictions_log WHERE match_id = 7"
+                )
             )
             .mappings()
             .all()
         )
-    assert [dict(row) for row in rows] == [{"id": 2, "run_kind": "legacy", "pred_home_win": 0.7}]
+    assert [dict(row) for row in rows] == [
+        {
+            "id": 2,
+            "run_kind": "legacy",
+            "pred_home_win": 0.7,
+            "actual_winner": "AWAY_TEAM",
+            "correct": True,
+        }
+    ]
 
 
 def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path) -> None:
@@ -139,9 +171,21 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
     migrate_database(url)
     db = Database(url)
 
-    first_id = db.log_prediction(_prediction(pred_home_win=0.5))
-    second_id = db.log_prediction(_prediction(pred_home_win=0.6, run_id="rerun"))
-    backtest_id = db.log_prediction(_prediction(run_kind="backtest", run_id="holdout-v1"))
+    first_id = db.log_prediction(_prediction(pred_home_win=0.5, created_at="2026-08-01T00:00:00Z"))
+    second_id = db.log_prediction(
+        _prediction(
+            pred_home_win=0.6,
+            run_id="rerun",
+            created_at="2026-08-02T00:00:00Z",
+        )
+    )
+    backtest_id = db.log_prediction(
+        _prediction(
+            run_kind="backtest",
+            run_id="holdout-v1",
+            created_at="2026-08-03T00:00:00Z",
+        )
+    )
 
     assert first_id == second_id
     assert backtest_id != first_id
@@ -149,19 +193,30 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
         rows = (
             connection.execute(
                 text(
-                    "SELECT run_kind, run_id, pred_home_win FROM predictions_log ORDER BY run_kind"
+                    "SELECT run_kind, run_id, pred_home_win, created_at "
+                    "FROM predictions_log ORDER BY run_kind"
                 )
             )
             .mappings()
             .all()
         )
     assert [dict(row) for row in rows] == [
-        {"run_kind": "backtest", "run_id": "holdout-v1", "pred_home_win": 0.5},
-        {"run_kind": "live", "run_id": "rerun", "pred_home_win": 0.6},
+        {
+            "run_kind": "backtest",
+            "run_id": "holdout-v1",
+            "pred_home_win": 0.5,
+            "created_at": "2026-08-03T00:00:00Z",
+        },
+        {
+            "run_kind": "live",
+            "run_id": "rerun",
+            "pred_home_win": 0.6,
+            "created_at": "2026-08-02T00:00:00Z",
+        },
     ]
 
 
-def test_prediction_rerun_preserves_existing_evaluation(tmp_path: Path) -> None:
+def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -> None:
     url = _url(tmp_path / "evaluated.db")
     migrate_database(url)
     db = Database(url)
@@ -182,12 +237,18 @@ def test_prediction_rerun_preserves_existing_evaluation(tmp_path: Path) -> None:
     with db.engine.connect() as connection:
         row = connection.execute(
             text(
-                "SELECT pred_home_win, actual_winner, correct, created_at "
+                "SELECT pred_home_win, run_id, actual_winner, correct, created_at "
                 "FROM predictions_log WHERE id = :id"
             ),
             {"id": prediction_id},
         ).one()
-    assert tuple(row) == (0.7, "HOME_TEAM", True, "2026-08-01T00:00:00Z")
+    assert tuple(row) == (
+        0.5,
+        "live-2026-08-15",
+        "HOME_TEAM",
+        True,
+        "2026-08-01T00:00:00Z",
+    )
 
 
 def test_prediction_batch_rolls_back_when_any_write_fails(tmp_path: Path) -> None:
@@ -218,6 +279,7 @@ def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:
     db.log_prediction(
         _prediction(match_id=103, run_kind="demo", actual_winner="HOME_TEAM", correct=False)
     )
+    db.log_prediction(_prediction(match_id=104, actual_winner="HOME_TEAM", correct=None))
 
     assert db.get_prediction_accuracy("temporal-stacked-xgboost", run_kind="live") == {
         "total": 1,

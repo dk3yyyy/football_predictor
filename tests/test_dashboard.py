@@ -167,6 +167,7 @@ def test_prediction_query_uses_row_id_to_select_duplicate_when_timestamps_match(
 def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Path) -> None:
     engine = _engine(tmp_path / "metrics.db")
     _insert(engine, actual_winner="HOME_TEAM", correct=True)
+    _insert(engine, match_id=4, actual_winner="HOME_TEAM", correct=None)
     _insert(engine, match_id=2, run_kind="backtest", actual_winner="AWAY_TEAM", correct=False)
     _insert(
         engine,
@@ -187,6 +188,14 @@ def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Pa
     assert metrics["accuracy"] == 1.0
     assert metrics["evaluation_start"] == "2026-08-01T15:00:00+00:00"
     assert metrics["evaluation_end"] == "2026-08-01T15:00:00+00:00"
+
+    evaluated = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0"),
+        evaluated=True,
+        limit=None,
+    )
+    assert evaluated["match_id"].tolist() == [1]
 
 
 def test_empty_scope_metrics_are_explicitly_unavailable(tmp_path: Path) -> None:

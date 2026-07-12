@@ -102,3 +102,10 @@ def test_public_copy_avoids_unsupported_product_claims() -> None:
         "guaranteed outcome",
     ]
     assert not [term for term in forbidden if term in copy]
+
+
+def test_python_matrix_wording_describes_configuration_not_unverified_results() -> None:
+    readme = (ROOT / "README.md").read_text()
+
+    assert "CI is configured for Python 3.11 through 3.14" in readme
+    assert "supported and tested in CI" not in readme

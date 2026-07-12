@@ -344,7 +344,7 @@ class Database:
         return self.log_predictions([record])[0]
 
     def log_predictions(self, records: list[dict]) -> list[int]:
-        """Atomically upsert a prediction batch without erasing recorded outcomes on reruns."""
+        """Atomically upsert a batch while keeping evaluated forecasts immutable."""
         if not records:
             return []
         clean_records = [self._prepare_prediction(record) for record in records]
@@ -358,7 +358,7 @@ class Database:
                     column: stmt.excluded[column]
                     for column in clean
                     if column not in identity_fields
-                    and column not in {"id", "created_at", "actual_winner", "correct"}
+                    and column not in {"id", "actual_winner", "correct"}
                 }
                 for outcome_field in ("actual_winner", "correct"):
                     if outcome_field in clean:
@@ -368,6 +368,7 @@ class Database:
                 stmt = stmt.on_conflict_do_update(
                     index_elements=list(identity_fields),
                     set_=update_values,
+                    where=predictions_log.c.actual_winner.is_(None),
                 )
                 conn.execute(stmt)
                 prediction_id = conn.execute(
@@ -498,7 +499,10 @@ class Database:
                     SUM(CASE WHEN correct THEN 1 ELSE 0 END) AS correct,
                     ROUND(AVG(CASE WHEN correct THEN 1.0 ELSE 0.0 END) * 100, 2) AS accuracy_pct
                 FROM predictions_log
-                WHERE model_name = :m AND run_kind = :run_kind AND actual_winner IS NOT NULL
+                WHERE model_name = :m
+                  AND run_kind = :run_kind
+                  AND actual_winner IS NOT NULL
+                  AND correct IS NOT NULL
             """),
                 {"m": model_name, "run_kind": run_kind},
             ).fetchone()

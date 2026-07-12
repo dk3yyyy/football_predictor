@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict, deque
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -317,11 +318,16 @@ class FeaturePipeline:
         """Build upcoming fixtures against immutable finished history."""
         if max_matches is not None and not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
             raise ValueError(f"max_matches must be between 1 and {MAX_PREDICTION_BATCH_SIZE}")
-        query = "SELECT * FROM matches WHERE status IN ('SCHEDULED', 'TIMED') ORDER BY utc_date ASC"
-        params = None
+        query = """
+            SELECT * FROM matches
+            WHERE status IN ('SCHEDULED', 'TIMED')
+              AND datetime(utc_date) > datetime(:now)
+            ORDER BY utc_date ASC
+        """
+        params: dict[str, object] = {"now": datetime.now(timezone.utc).isoformat()}
         if max_matches is not None:
             query += " LIMIT :max_matches"
-            params = {"max_matches": max_matches}
+            params["max_matches"] = max_matches
         with self.db.engine.connect() as conn:
             fixtures = pd.read_sql(text(query), conn, params=params)
         if fixtures.empty:

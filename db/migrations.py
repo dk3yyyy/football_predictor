@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from pathlib import Path
 
@@ -39,7 +38,14 @@ def _prepare_sqlite_migration(url: str) -> None:
         backup_path.touch(mode=0o600, exist_ok=False)
         backup_path.chmod(0o600)
         try:
-            shutil.copyfile(database_path, backup_path)
+            with (
+                sqlite3.connect(database_path) as source,
+                sqlite3.connect(backup_path) as backup,
+            ):
+                source.backup(backup)
+                integrity = backup.execute("PRAGMA integrity_check").fetchone()
+                if integrity is None or integrity[0] != "ok":
+                    raise RuntimeError("SQLite migration backup failed its integrity check")
         except Exception:
             backup_path.unlink(missing_ok=True)
             raise

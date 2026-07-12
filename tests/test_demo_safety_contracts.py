@@ -121,5 +121,8 @@ def test_demo_metrics_cannot_be_presented_as_genuine_model_performance(tmp_path:
 
     assert response.status_code == 200
     assert response.json()["run_kind"] == "demo"
-    assert response.json()["accuracy_pct"] == 100.0
+    assert response.json()["message"] == "Synthetic demo rows are not performance evidence."
+    assert "total_evaluations" not in response.json()
+    assert "correct_predictions" not in response.json()
+    assert "accuracy_pct" not in response.json()
     _assert_synthetic_notice(response.json())
