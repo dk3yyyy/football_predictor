@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import shutil
 import sqlite3
+import stat
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -11,7 +14,7 @@ import pandas as pd
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import IntegrityError
 
 from db.database import Database
@@ -376,6 +379,103 @@ def test_migration_deduplicates_provider_identity_before_normalizing_sources(
             "SELECT id, match_id, source, home_team_name FROM matches"
         ).fetchall()
     assert rows == [(2, 77, "legacy-unknown", "newer")]
+
+
+def test_interrupted_backend_safety_migration_rolls_back_and_replays_deterministically(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "interrupted-backend-safety.db"
+    url = _url(database_path)
+    config = Config()
+    config.attributes["configure_logger"] = False
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "0003_persistence_invariants")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO matches (id, match_id, source, home_team_name) VALUES (?, 77, ?, ?)",
+            [(1, None, "older"), (2, "   ", "newer")],
+        )
+        connection.execute(
+            """
+            INSERT INTO predictions_log (
+                id, match_id, match_date, model_name, model_version, run_kind, run_id,
+                artifact_id, feature_data_cutoff, created_at
+            ) VALUES (
+                10, 77, '2026-08-15T15:00:00+00:00', 'model', '1', 'live', 'run',
+                'artifact', '2026-08-01T00:00:00+00:00', '2026-08-02T00:00:00+00:00'
+            )
+            """
+        )
+
+    saw_normalizing_delete = False
+    injected_failure = False
+
+    def fail_after_deduplication_started(
+        _connection, _cursor, statement: str, _parameters, _context, _executemany
+    ) -> None:
+        nonlocal saw_normalizing_delete, injected_failure
+        normalized = " ".join(statement.upper().split())
+        if normalized.startswith("DELETE FROM MATCHES WHERE ID NOT IN"):
+            saw_normalizing_delete = True
+        if saw_normalizing_delete and normalized.startswith("UPDATE MATCHES SET SOURCE"):
+            injected_failure = True
+            raise RuntimeError("injected migration interruption")
+
+    event.listen(Engine, "before_cursor_execute", fail_after_deduplication_started)
+    try:
+        with pytest.raises(RuntimeError, match="injected migration interruption"):
+            migrate_database(url)
+    finally:
+        event.remove(Engine, "before_cursor_execute", fail_after_deduplication_started)
+
+    assert saw_normalizing_delete and injected_failure
+    backup_path = tmp_path / "interrupted-backend-safety.db.pre-0004_backend_safety.bak"
+    backup_digest = hashlib.sha256(backup_path.read_bytes()).hexdigest()
+    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+
+    def read_pre_migration_state(path: Path) -> tuple[str, list[tuple], list[tuple]]:
+        with closing(sqlite3.connect(path)) as connection:
+            revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            matches = connection.execute(
+                "SELECT id, match_id, source, home_team_name FROM matches ORDER BY id"
+            ).fetchall()
+            predictions = connection.execute(
+                "SELECT id, run_kind, artifact_id FROM predictions_log ORDER BY id"
+            ).fetchall()
+        return revision, matches, predictions
+
+    expected_pre_migration_state = (
+        "0003_persistence_invariants",
+        [(1, 77, None, "older"), (2, 77, "   ", "newer")],
+        [(10, "live", "artifact")],
+    )
+    assert read_pre_migration_state(database_path) == expected_pre_migration_state
+    assert read_pre_migration_state(backup_path) == expected_pre_migration_state
+
+    restored_path = tmp_path / "restored-from-backup.db"
+    shutil.copyfile(backup_path, restored_path)
+    assert migrate_database(url) == "0004_backend_safety"
+    assert migrate_database(_url(restored_path)) == "0004_backend_safety"
+
+    def read_final_state(path: Path) -> tuple[list[tuple], list[tuple]]:
+        with closing(sqlite3.connect(path)) as connection:
+            matches = connection.execute(
+                "SELECT id, match_id, source, home_team_name FROM matches ORDER BY id"
+            ).fetchall()
+            predictions = connection.execute(
+                "SELECT id, source, run_kind, artifact_id FROM predictions_log ORDER BY id"
+            ).fetchall()
+        return matches, predictions
+
+    expected_final_state = (
+        [(2, 77, "legacy-unknown", "newer")],
+        [(10, "legacy-unknown", "legacy", "artifact-safety-excluded-10")],
+    )
+    assert read_final_state(database_path) == expected_final_state
+    assert read_final_state(restored_path) == expected_final_state
+    assert hashlib.sha256(backup_path.read_bytes()).hexdigest() == backup_digest
+    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
 
 def test_migration_preserves_unverifiable_live_rows_as_explicit_legacy(tmp_path: Path) -> None:
