@@ -353,6 +353,31 @@ def test_migration_deduplicates_legacy_snapshot_rows(tmp_path: Path) -> None:
         ).fetchone() == (1, 56.0)
 
 
+def test_migration_deduplicates_provider_identity_before_normalizing_sources(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "legacy-provider-collision.db"
+    url = _url(database_path)
+    config = Config()
+    config.attributes["configure_logger"] = False
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "0003_persistence_invariants")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO matches (id, match_id, source, home_team_name) VALUES (?, 77, ?, ?)",
+            [(1, None, "older"), (2, "   ", "newer")],
+        )
+
+    migrate_database(url)
+
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        rows = connection.execute(
+            "SELECT id, match_id, source, home_team_name FROM matches"
+        ).fetchall()
+    assert rows == [(2, 77, "legacy-unknown", "newer")]
+
+
 def test_migration_preserves_unverifiable_live_rows_as_explicit_legacy(tmp_path: Path) -> None:
     database_path = tmp_path / "prior-head.db"
     url = _url(database_path)

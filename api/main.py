@@ -12,9 +12,10 @@ from functools import partial
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -27,6 +28,26 @@ from models.predict import get_predictions
 logger = logging.getLogger(__name__)
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_MUTATION_BEARER = HTTPBearer(auto_error=False, scheme_name="MutationBearer")
+_UPCOMING_PUBLIC_COLUMNS = (
+    "source",
+    "match_id",
+    "home_team",
+    "away_team",
+    "match_date",
+    "league_key",
+    "model_name",
+    "model_version",
+    "run_kind",
+    "feature_data_cutoff",
+    "pred_home_win",
+    "pred_draw",
+    "pred_away_win",
+    "pred_home_goals",
+    "pred_away_goals",
+    "confidence",
+    "created_at",
+)
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -170,7 +191,7 @@ def create_app(
         parameters: Annotated[UpcomingPredictionParameters, Query()],
     ) -> dict[str, object]:
         query = f"""
-            SELECT * FROM predictions_log
+            SELECT {", ".join(_UPCOMING_PUBLIC_COLUMNS)} FROM predictions_log
             WHERE actual_winner IS NULL
               AND match_date >= :today
               AND run_kind = :run_kind
@@ -194,7 +215,7 @@ def create_app(
 
     def require_generation_access(
         request: Request,
-        authorization: Annotated[str | None, Header()] = None,
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_MUTATION_BEARER)],
     ) -> None:
         if not app.state.mutation_enabled:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
@@ -202,13 +223,13 @@ def create_app(
         if not expected_key:
             logger.error("Mutation endpoint enabled without MUTATION_API_KEY")
             raise HTTPException(status_code=503, detail="Mutation endpoint is unavailable.")
-        if not authorization or not authorization.startswith("Bearer "):
+        if credentials is None or credentials.scheme.lower() != "bearer":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Bearer authentication required.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        supplied_key = authorization.removeprefix("Bearer ")
+        supplied_key = credentials.credentials
         if not supplied_key.strip():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

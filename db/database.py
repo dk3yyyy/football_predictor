@@ -803,6 +803,35 @@ class Database:
             )
         return result.rowcount == 1
 
+    def renew_job_lease(
+        self,
+        job_name: str,
+        owner_id: str,
+        *,
+        ttl_seconds: int,
+        now_epoch: int | None = None,
+    ) -> bool:
+        """Extend a lease only while its current owner still holds it."""
+        if not job_name.strip() or not owner_id.strip() or ttl_seconds < 1:
+            raise ValueError("job lease requires non-blank identity and a positive TTL")
+        now = int(time.time()) if now_epoch is None else now_epoch
+        with self.engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    UPDATE job_leases
+                    SET expires_at=:expires_at
+                    WHERE job_name=:job_name AND owner_id=:owner_id
+                    """
+                ),
+                {
+                    "job_name": job_name,
+                    "owner_id": owner_id,
+                    "expires_at": now + ttl_seconds,
+                },
+            )
+        return result.rowcount == 1
+
     # ── Query helpers ─────────────────────────────────────────────────────────
 
     def get_recent_matches(self, team_name: str, n: int = 10) -> list[dict]:

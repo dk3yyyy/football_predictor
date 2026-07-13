@@ -120,6 +120,14 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
     assert calls == [{"persist": True, "max_matches": 100}]
 
 
+def test_generation_openapi_declares_required_bearer_authentication(tmp_path: Path) -> None:
+    schema = _client(_database(tmp_path), enabled=True, key="secret").get("/openapi.json").json()
+
+    security_schemes = schema["components"]["securitySchemes"]
+    assert security_schemes["MutationBearer"] == {"type": "http", "scheme": "bearer"}
+    assert schema["paths"]["/predictions/generate"]["post"]["security"] == [{"MutationBearer": []}]
+
+
 def test_generation_preview_is_authorized_but_never_persists(tmp_path: Path) -> None:
     calls: list[dict[str, object]] = []
 
@@ -353,6 +361,28 @@ def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Pa
 
     assert response.status_code == 200
     assert [item["match_id"] for item in response.json()["predictions"]] == [1]
+    assert set(response.json()["predictions"][0]) == {
+        "source",
+        "match_id",
+        "home_team",
+        "away_team",
+        "match_date",
+        "league_key",
+        "model_name",
+        "model_version",
+        "run_kind",
+        "feature_data_cutoff",
+        "pred_home_win",
+        "pred_draw",
+        "pred_away_win",
+        "pred_home_goals",
+        "pred_away_goals",
+        "confidence",
+        "created_at",
+    }
+    assert {"id", "run_id", "artifact_id", "features_json"}.isdisjoint(
+        response.json()["predictions"][0]
+    )
     assert client.get("/predictions/upcoming", params={"limit": 0}).status_code == 422
     assert client.get("/predictions/upcoming", params={"limit": 101}).status_code == 422
     assert (

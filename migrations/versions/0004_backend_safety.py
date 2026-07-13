@@ -77,6 +77,21 @@ def _normalize_source_tables(bind) -> None:
     ) in _SOURCE_TABLES.items():
         if table_name not in tables:
             continue
+        normalized_identity = []
+        for field in identity:
+            if field in string_fields:
+                normalized_identity.append(f"COALESCE(NULLIF(trim({field}), ''), 'legacy-unknown')")
+            elif field in integer_fields:
+                normalized_identity.append(f"COALESCE({field}, -1)")
+            else:
+                normalized_identity.append(field)
+        bind.execute(
+            text(
+                f"DELETE FROM {table_name} WHERE id NOT IN "
+                f"(SELECT MAX(id) FROM {table_name} "
+                f"GROUP BY {', '.join(normalized_identity)})"
+            )
+        )
         for field in string_fields:
             bind.execute(
                 text(

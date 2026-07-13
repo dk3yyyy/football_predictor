@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ from db.migrations import migrate_database
 from scheduler import (
     JobExecutionError,
     JobResult,
+    _run_with_lease,
     build_scheduler,
     job_fixtures,
     job_results,
@@ -201,6 +204,7 @@ def test_scheduler_jobs_are_non_overlapping_coalesced_and_replaceable() -> None:
     assert job.max_instances == 1
     assert job.coalesce is True
     assert job.misfire_grace_time == 300
+    assert job.func is run_job
 
 
 def test_database_lease_excludes_other_owners_and_recovers_after_expiry(tmp_path) -> None:
@@ -216,12 +220,135 @@ def test_database_lease_excludes_other_owners_and_recovers_after_expiry(tmp_path
     assert second.release_job_lease("fixtures", "owner-b")
 
 
+def test_database_lease_renewal_is_owner_checked(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'lease-renewal.db'}"
+    migrate_database(url)
+    database = Database(url)
+
+    assert database.acquire_job_lease("fixtures", "owner-a", ttl_seconds=60, now_epoch=100)
+    assert not database.renew_job_lease("fixtures", "owner-b", ttl_seconds=60, now_epoch=110)
+    assert database.renew_job_lease("fixtures", "owner-a", ttl_seconds=60, now_epoch=110)
+    with database.engine.connect() as connection:
+        assert connection.execute(
+            text("SELECT owner_id, expires_at FROM job_leases WHERE job_name='fixtures'")
+        ).one() == ("owner-a", 170)
+
+
+def test_lease_heartbeat_prevents_overlap_after_initial_ttl(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'lease-heartbeat.db'}"
+    migrate_database(url)
+    first = Database(url)
+    second = Database(url)
+    started = threading.Event()
+    finish = threading.Event()
+
+    def long_job() -> JobResult:
+        started.set()
+        assert finish.wait(timeout=3)
+        return JobResult("fixtures", 1, 1, 0, 0)
+
+    outcome: list[JobResult] = []
+    worker = threading.Thread(
+        target=lambda: outcome.append(_run_with_lease("fixtures", long_job, first, "owner-a", 1))
+    )
+    worker.start()
+    assert started.wait(timeout=1)
+    time.sleep(2.2)
+    assert not second.acquire_job_lease("fixtures", "owner-b", ttl_seconds=1)
+    finish.set()
+    worker.join(timeout=2)
+
+    assert outcome == [JobResult("fixtures", 1, 1, 0, 0)]
+
+
+def test_lease_ownership_loss_is_reported_after_job_returns() -> None:
+    class LostLeaseDatabase:
+        def acquire_job_lease(self, *_args, **_kwargs) -> bool:
+            return True
+
+        def renew_job_lease(self, *_args, **_kwargs) -> bool:
+            return False
+
+        def release_job_lease(self, *_args, **_kwargs) -> bool:
+            return False
+
+    def job() -> JobResult:
+        time.sleep(0.03)
+        return JobResult("fixtures", 1, 1, 0, 0)
+
+    with pytest.raises(JobExecutionError) as caught:
+        _run_with_lease(
+            "fixtures",
+            job,
+            LostLeaseDatabase(),  # type: ignore[arg-type]
+            "owner-a",
+            1,
+            heartbeat_interval_seconds=0.01,
+        )
+
+    assert caught.value.result.failures == ("lease-ownership-lost",)
+
+
 def test_scheduler_entrypoint_fails_closed_without_explicit_enable(monkeypatch) -> None:
     monkeypatch.delenv("ENABLE_SCHEDULER", raising=False)
     monkeypatch.setattr(scheduler_module, "build_scheduler", lambda: pytest.fail("must not build"))
 
     with pytest.raises(RuntimeError, match="disabled"):
         scheduler_module.main()
+
+
+def test_scheduler_startup_job_uses_the_same_leased_manual_boundary(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class StubScheduler:
+        def __init__(self) -> None:
+            self.started = False
+
+        def start(self) -> None:
+            self.started = True
+
+        def shutdown(self, *, wait: bool) -> None:
+            pass
+
+    stub = StubScheduler()
+    monkeypatch.setenv("ENABLE_SCHEDULER", "true")
+    monkeypatch.setenv("SCHEDULER_RUN_ON_STARTUP", "true")
+    monkeypatch.setattr(scheduler_module, "run_job", lambda name: calls.append(name))
+    monkeypatch.setattr(scheduler_module, "build_scheduler", lambda: stub)
+    monkeypatch.setattr(scheduler_module.signal, "signal", lambda *_args: None)
+
+    scheduler_module.main()
+
+    assert calls == ["fixtures"]
+    assert stub.started
+
+
+def test_lease_is_released_when_a_job_raises() -> None:
+    class RecordingLeaseDatabase:
+        released = False
+
+        def acquire_job_lease(self, *_args, **_kwargs) -> bool:
+            return True
+
+        def renew_job_lease(self, *_args, **_kwargs) -> bool:
+            return True
+
+        def release_job_lease(self, *_args, **_kwargs) -> bool:
+            self.released = True
+            return True
+
+    database = RecordingLeaseDatabase()
+
+    with pytest.raises(RuntimeError, match="upstream failure"):
+        _run_with_lease(
+            "fixtures",
+            lambda: (_ for _ in ()).throw(RuntimeError("upstream failure")),
+            database,  # type: ignore[arg-type]
+            "owner-a",
+            60,
+        )
+
+    assert database.released
 
 
 def test_result_persistence_and_reconciliation_are_atomic(tmp_path, monkeypatch) -> None:
@@ -299,6 +426,36 @@ def test_scheduler_error_listener_exposes_job_failures(caplog) -> None:
 def test_run_job_rejects_unknown_names_and_returns_result() -> None:
     result = JobResult("fixtures", 0, 0, 0, 0)
 
-    assert run_job("fixtures", jobs={"fixtures": lambda: result}) is result
+    class RecordingLeaseDatabase:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def acquire_job_lease(self, job_name, owner_id, **_kwargs) -> bool:
+            self.calls.append(("acquire", job_name))
+            return True
+
+        def renew_job_lease(self, job_name, owner_id, **_kwargs) -> bool:
+            self.calls.append(("renew", job_name))
+            return True
+
+        def release_job_lease(self, job_name, owner_id) -> bool:
+            self.calls.append(("release", job_name))
+            return True
+
+    database = RecordingLeaseDatabase()
+
+    assert (
+        run_job(
+            "fixtures",
+            jobs={"fixtures": lambda: result},
+            lease_database=database,  # type: ignore[arg-type]
+        )
+        is result
+    )
+    assert database.calls == [("acquire", "fixtures"), ("release", "fixtures")]
     with pytest.raises(ValueError, match="Unknown job"):
-        run_job("missing", jobs={"fixtures": lambda: result})
+        run_job(
+            "missing",
+            jobs={"fixtures": lambda: result},
+            lease_database=database,  # type: ignore[arg-type]
+        )

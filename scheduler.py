@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -227,13 +228,26 @@ JOBS: dict[str, Callable[[], JobResult]] = {
 }
 
 
-def run_job(name: str, *, jobs: Mapping[str, Callable[[], JobResult]] | None = None) -> JobResult:
+def run_job(
+    name: str,
+    *,
+    jobs: Mapping[str, Callable[[], JobResult]] | None = None,
+    lease_database: Database | None = None,
+    owner_id: str | None = None,
+    lease_ttl_seconds: int = 7200,
+) -> JobResult:
     registry = JOBS if jobs is None else jobs
     function = registry.get(name)
     if function is None:
         raise ValueError(f"Unknown job: {name}. Available: {list(registry)}")
     logger.info("Manual trigger: %s", name)
-    return function()
+    return _run_with_lease(
+        name,
+        function,
+        lease_database or Database(),
+        owner_id or f"job-{uuid4()}",
+        lease_ttl_seconds,
+    )
 
 
 def on_job_executed(event: Any) -> None:
@@ -255,12 +269,46 @@ def _run_with_lease(
     database: Database,
     owner_id: str,
     lease_ttl_seconds: int,
+    *,
+    heartbeat_interval_seconds: float | None = None,
 ) -> JobResult:
     if not database.acquire_job_lease(job_name, owner_id, ttl_seconds=lease_ttl_seconds):
         raise JobExecutionError(JobResult(job_name, 0, 0, 1, 0, ("active-database-lease",)))
+    stop_heartbeat = threading.Event()
+    lease_lost = threading.Event()
+    heartbeat_interval = (
+        max(0.1, lease_ttl_seconds / 3)
+        if heartbeat_interval_seconds is None
+        else heartbeat_interval_seconds
+    )
+
+    def heartbeat() -> None:
+        while not stop_heartbeat.wait(heartbeat_interval):
+            try:
+                renewed = database.renew_job_lease(
+                    job_name, owner_id, ttl_seconds=lease_ttl_seconds
+                )
+            except Exception:
+                logger.exception("Job lease renewal failed: job=%s", job_name)
+                renewed = False
+            if not renewed:
+                lease_lost.set()
+                return
+
+    heartbeat_thread = threading.Thread(
+        target=heartbeat,
+        name=f"lease-heartbeat-{job_name}",
+        daemon=True,
+    )
+    heartbeat_thread.start()
     try:
-        return function()
+        result = function()
+        if lease_lost.is_set():
+            raise JobExecutionError(JobResult(job_name, 0, 0, 1, 0, ("lease-ownership-lost",)))
+        return result
     finally:
+        stop_heartbeat.set()
+        heartbeat_thread.join(timeout=max(1.0, heartbeat_interval * 2))
         if not database.release_job_lease(job_name, owner_id):
             logger.warning("Job lease was no longer owned at release: job=%s", job_name)
 
@@ -276,7 +324,6 @@ def build_scheduler(
     registry = JOBS if jobs is None else jobs
     configured_schedule = settings.SCHEDULE if schedule is None else schedule
     lease_database = lease_database or Database()
-    owner_id = f"scheduler-{uuid4()}"
     scheduler = BlockingScheduler(timezone="UTC")
     scheduler.add_listener(on_job_executed, EVENT_JOB_EXECUTED)
     scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)
@@ -286,9 +333,14 @@ def build_scheduler(
             logger.warning("No function for scheduled job: %s", job_name)
             continue
         scheduler.add_job(
-            _run_with_lease,
+            run_job,
             trigger=CronTrigger.from_crontab(cron_expression, timezone="UTC"),
-            args=(job_name, function, lease_database, owner_id, lease_ttl_seconds),
+            args=(job_name,),
+            kwargs={
+                "jobs": registry,
+                "lease_database": lease_database,
+                "lease_ttl_seconds": lease_ttl_seconds,
+            },
             id=job_name,
             name=job_name,
             misfire_grace_time=misfire_grace_time,

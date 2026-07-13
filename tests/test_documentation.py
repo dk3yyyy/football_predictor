@@ -51,6 +51,16 @@ def test_authenticated_preview_uses_the_prompted_mutation_key() -> None:
     assert f'-H "Authorization: Bearer {redacted_placeholder}"' not in readme
 
 
+def test_documented_metrics_request_is_artifact_scoped() -> None:
+    readme = (ROOT / "README.md").read_text()
+    metrics_command = next(
+        line for line in readme.splitlines() if line.startswith("curl '") and "/metrics?" in line
+    )
+
+    assert "artifact_id=" in metrics_command
+    assert "requires an explicit `artifact_id`" in readme
+
+
 def test_documented_make_commands_exist() -> None:
     readme = (ROOT / "README.md").read_text()
     documented = set(re.findall(r"\bmake ([a-zA-Z0-9_-]+)", readme))
