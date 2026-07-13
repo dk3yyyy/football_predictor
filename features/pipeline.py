@@ -36,32 +36,50 @@ class FeaturePipeline:
     def __init__(self, db: Database | None = None):
         self.db = db if db is not None else Database()
 
-    def load_finished_matches(self, limit: int | None = None) -> pd.DataFrame:
-        """Load completed matches in stable chronological order."""
+    def load_finished_matches(
+        self, limit: int | None = None, *, as_of: datetime | None = None
+    ) -> pd.DataFrame:
+        """Load completed matches available strictly before an explicit as-of boundary."""
         if limit is not None and limit < 1:
             raise ValueError("limit must be positive")
-        query = "SELECT * FROM matches WHERE status = 'FINISHED' ORDER BY utc_date ASC"
+        cutoff = as_of or datetime.now(timezone.utc)
+        if cutoff.tzinfo is None:
+            raise ValueError("as_of must include an explicit timezone")
+        query = """
+            SELECT * FROM matches
+            WHERE status = 'FINISHED' AND datetime(utc_date) < datetime(:as_of)
+            ORDER BY utc_date ASC
+        """
         if limit is not None:
             query = """
                 SELECT * FROM (
                     SELECT * FROM matches
-                    WHERE status = 'FINISHED'
+                    WHERE status = 'FINISHED' AND datetime(utc_date) < datetime(:as_of)
                     ORDER BY utc_date DESC, match_id DESC
                     LIMIT :limit
                 ) AS recent_matches
                 ORDER BY utc_date ASC, match_id ASC
             """
         with self.db.engine.connect() as conn:
-            params = {"limit": limit} if limit is not None else None
+            params: dict[str, object] = {"as_of": cutoff.astimezone(timezone.utc).isoformat()}
+            if limit is not None:
+                params["limit"] = limit
             df = pd.read_sql(text(query), conn, params=params)
         return self.canonicalize_matches(df, finished_only=True)
 
-    def count_finished_matches(self) -> int:
-        """Count completed matches before allocating live feature history."""
+    def count_finished_matches(self, *, as_of: datetime | None = None) -> int:
+        """Count completed matches available before the live as-of boundary."""
+        cutoff = as_of or datetime.now(timezone.utc)
+        if cutoff.tzinfo is None:
+            raise ValueError("as_of must include an explicit timezone")
         with self.db.engine.connect() as conn:
             return int(
                 conn.execute(
-                    text("SELECT COUNT(*) FROM matches WHERE status = 'FINISHED'")
+                    text(
+                        "SELECT COUNT(*) FROM matches WHERE status = 'FINISHED' "
+                        "AND datetime(utc_date) < datetime(:as_of)"
+                    ),
+                    {"as_of": cutoff.astimezone(timezone.utc).isoformat()},
                 ).scalar_one()
             )
 
@@ -318,17 +336,22 @@ class FeaturePipeline:
             return matches
         return self.build_features(matches)
 
-    def build_fixtures_predict_set(self, max_matches: int | None = None) -> pd.DataFrame:
-        """Build upcoming fixtures against immutable finished history."""
+    def build_fixtures_predict_set(
+        self, max_matches: int | None = None, *, as_of: datetime | None = None
+    ) -> pd.DataFrame:
+        """Build upcoming fixtures using only results available at the as-of boundary."""
         if max_matches is not None and not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
             raise ValueError(f"max_matches must be between 1 and {MAX_PREDICTION_BATCH_SIZE}")
+        cutoff = as_of or datetime.now(timezone.utc)
+        if cutoff.tzinfo is None:
+            raise ValueError("as_of must include an explicit timezone")
         query = """
             SELECT * FROM matches
             WHERE status IN ('SCHEDULED', 'TIMED')
               AND datetime(utc_date) > datetime(:now)
             ORDER BY utc_date ASC
         """
-        params: dict[str, object] = {"now": datetime.now(timezone.utc).isoformat()}
+        params: dict[str, object] = {"now": cutoff.astimezone(timezone.utc).isoformat()}
         if max_matches is not None:
             query += " LIMIT :max_matches"
             params["max_matches"] = max_matches
@@ -336,14 +359,14 @@ class FeaturePipeline:
             fixtures = pd.read_sql(text(query), conn, params=params)
         if fixtures.empty:
             return fixtures
-        history_count = self.count_finished_matches()
+        history_count = self.count_finished_matches(as_of=cutoff)
         if history_count > MAX_FEATURE_HISTORY_MATCHES:
             raise FeatureHistoryLimitExceeded(
                 f"{history_count} finished matches exceeds the operational ceiling of "
                 f"{MAX_FEATURE_HISTORY_MATCHES}; live features require a persisted temporal-state "
                 "checkpoint before generation can continue"
             )
-        history = self.load_finished_matches(limit=MAX_FEATURE_HISTORY_MATCHES + 1)
+        history = self.load_finished_matches(limit=MAX_FEATURE_HISTORY_MATCHES + 1, as_of=cutoff)
         if len(history) > MAX_FEATURE_HISTORY_MATCHES:
             raise FeatureHistoryLimitExceeded(
                 f"{len(history)} finished matches exceeds the operational ceiling of "
@@ -353,6 +376,8 @@ class FeaturePipeline:
         if history.empty:
             raise ValueError("live feature generation requires finished history for a data cutoff")
         feature_data_cutoff = history["utc_date"].max()
+        if feature_data_cutoff >= pd.Timestamp(cutoff):
+            raise ValueError("feature data cutoff must be strictly before prediction as_of")
         fixture_kickoffs = pd.to_datetime(fixtures["utc_date"], utc=True, errors="raise")
         if (feature_data_cutoff >= fixture_kickoffs).any():
             raise ValueError("feature data cutoff must be strictly before every fixture kickoff")

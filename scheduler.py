@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from inspect import signature
 from typing import Any
 from uuid import uuid4
 
@@ -60,6 +61,7 @@ def job_fixtures(
     scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
+    lease_guard: Callable[[], None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
@@ -71,7 +73,12 @@ def job_fixtures(
             continue
         attempted += 1
         try:
-            rows += database.upsert_matches(scraper.scrape_fixtures(league_key, days_ahead=14))
+            if lease_guard is not None:
+                lease_guard()
+            fixtures = scraper.scrape_fixtures(league_key, days_ahead=14)
+            if lease_guard is not None:
+                lease_guard()
+            rows += database.upsert_matches(fixtures)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -82,7 +89,9 @@ def job_fixtures(
 
 
 def _backfill_match_details(
-    database: Database, scraper: FootballDataScraper
+    database: Database,
+    scraper: FootballDataScraper,
+    lease_guard: Callable[[], None] | None = None,
 ) -> tuple[int, tuple[str, ...]]:
     with database.engine.connect() as connection:
         rows = (
@@ -106,8 +115,12 @@ def _backfill_match_details(
     failures: list[str] = []
     for match_id in rows:
         try:
+            if lease_guard is not None:
+                lease_guard()
             detail = scraper.scrape_match_detail(match_id)
             detail["source"] = "football-data.org"
+            if lease_guard is not None:
+                lease_guard()
             database.insert_match_details(detail)
             stored += 1
         except Exception:
@@ -121,6 +134,7 @@ def job_results(
     scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
+    lease_guard: Callable[[], None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
@@ -132,13 +146,17 @@ def job_results(
             continue
         attempted += 1
         try:
+            if lease_guard is not None:
+                lease_guard()
             results = scraper.scrape_results(league_key, days_back=3)
+            if lease_guard is not None:
+                lease_guard()
             written += database.persist_results_and_reconcile(results)
             succeeded += 1
         except Exception:
             failures.append(league_key)
             logger.exception("Result scrape failed for league=%s", league_key)
-    detail_rows, detail_failures = _backfill_match_details(database, scraper)
+    detail_rows, detail_failures = _backfill_match_details(database, scraper, lease_guard)
     failures.extend(f"match:{match_id}" for match_id in detail_failures)
     result = JobResult(
         "results",
@@ -158,6 +176,7 @@ def job_squad_stats(
     *,
     leagues: Mapping[str, str | None] | None = None,
     season: int | None = None,
+    lease_guard: Callable[[], None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FBrefScraper()
@@ -174,7 +193,11 @@ def job_squad_stats(
             continue
         attempted += 1
         try:
+            if lease_guard is not None:
+                lease_guard()
             stats = scraper.scrape_all_stats(league_key, season)
+            if lease_guard is not None:
+                lease_guard()
             rows_written += database.insert_squad_stats(stats)
             succeeded += 1
         except Exception:
@@ -190,12 +213,20 @@ def job_squad_stats(
 
 
 def job_injuries(
-    database: Database | None = None, scraper: InjuryScraper | None = None
+    database: Database | None = None,
+    scraper: InjuryScraper | None = None,
+    *,
+    lease_guard: Callable[[], None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or InjuryScraper()
     try:
-        rows = database.insert_injuries(scraper.scrape_all_teams())
+        if lease_guard is not None:
+            lease_guard()
+        injuries = scraper.scrape_all_teams()
+        if lease_guard is not None:
+            lease_guard()
+        rows = database.insert_injuries(injuries)
     except Exception:
         logger.exception("Injury scrape failed")
         raise JobExecutionError(JobResult("injuries", 1, 0, 1, 0, ("all-teams",))) from None
@@ -207,6 +238,7 @@ def job_odds(
     scraper: OddsScraper | None = None,
     *,
     leagues: Iterable[str] = tuple(ODDSPORTAL_LEAGUES),
+    lease_guard: Callable[[], None] | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or OddsScraper()
@@ -215,7 +247,12 @@ def job_odds(
     for league_key in leagues:
         attempted += 1
         try:
-            rows += database.insert_odds(scraper.scrape_league_odds(league_key))
+            if lease_guard is not None:
+                lease_guard()
+            odds = scraper.scrape_league_odds(league_key)
+            if lease_guard is not None:
+                lease_guard()
+            rows += database.insert_odds(odds)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -270,7 +307,7 @@ def on_job_error(event: Any) -> None:
 
 def _run_with_lease(
     job_name: str,
-    function: Callable[[], JobResult],
+    function: Callable[..., JobResult],
     database: Database,
     owner_id: str,
     lease_ttl_seconds: int,
@@ -306,10 +343,19 @@ def _run_with_lease(
         daemon=True,
     )
     heartbeat_thread.start()
-    try:
-        result = function()
-        if lease_lost.is_set():
+
+    def lease_guard() -> None:
+        owns_lease = getattr(database, "owns_job_lease", None)
+        if lease_lost.is_set() or (owns_lease is not None and not owns_lease(job_name, owner_id)):
+            lease_lost.set()
             raise JobExecutionError(JobResult(job_name, 0, 0, 1, 0, ("lease-ownership-lost",)))
+
+    try:
+        parameters = signature(function).parameters
+        result = (
+            function(**{"lease_guard": lease_guard}) if "lease_guard" in parameters else function()
+        )
+        lease_guard()
         return result
     finally:
         stop_heartbeat.set()

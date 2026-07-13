@@ -826,6 +826,27 @@ class Database:
             )
         return result.rowcount == 1
 
+    def owns_job_lease(
+        self,
+        job_name: str,
+        owner_id: str,
+        *,
+        now_epoch: int | None = None,
+    ) -> bool:
+        """Confirm that an unexpired lease still belongs to the expected owner."""
+        now = int(time.time()) if now_epoch is None else now_epoch
+        with self.engine.connect() as conn:
+            return (
+                conn.execute(
+                    text(
+                        "SELECT 1 FROM job_leases "
+                        "WHERE job_name=:job_name AND owner_id=:owner_id AND expires_at >= :now"
+                    ),
+                    {"job_name": job_name, "owner_id": owner_id, "now": now},
+                ).scalar_one_or_none()
+                is not None
+            )
+
     # ── Query helpers ─────────────────────────────────────────────────────────
 
     def get_recent_matches(self, team_name: str, n: int = 10) -> list[dict]:

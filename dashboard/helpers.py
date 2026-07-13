@@ -135,7 +135,7 @@ def load_prediction_rows(
                    model_name, model_version, run_kind, run_id, artifact_id,
                    pred_home_win, pred_draw, pred_away_win,
                    pred_home_goals, pred_away_goals,
-                   actual_winner, correct, created_at,
+                   actual_winner, correct, created_at, feature_data_cutoff,
                    ROW_NUMBER() OVER (
                        PARTITION BY source, match_id, model_name, model_version,
                                     run_kind, artifact_id
@@ -318,6 +318,20 @@ def _date_part(value: object) -> str:
     if not value:
         return "Not available"
     return str(value)[:10]
+
+
+def is_synthetic_bundle(metadata: dict[str, Any]) -> bool:
+    """Identify explicit and legacy synthetic/demo bundle provenance conservatively."""
+    if metadata.get("data_kind") == "synthetic" or metadata.get("data_provenance") in {
+        "synthetic",
+        "synthetic_fixture",
+        "demo",
+    }:
+        return True
+    coverage = metadata.get("data_coverage")
+    sources = coverage.get("sources", []) if isinstance(coverage, dict) else []
+    labels = [metadata.get("model_name"), metadata.get("model_version"), *sources]
+    return any(token in str(label).lower() for label in labels for token in ("synthetic", "demo"))
 
 
 def build_holdout_report(metadata: dict[str, Any]) -> dict[str, Any]:

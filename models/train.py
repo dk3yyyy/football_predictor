@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -54,6 +55,8 @@ REQUIRED_PROVENANCE_FIELDS = frozenset(
         "frozen_manifest_hash",
         "runtime",
         "fitted_components",
+        "fitted_state_hash",
+        "data_kind",
         "seed",
     }
 )
@@ -72,6 +75,8 @@ BUILD_MANIFEST_FIELDS = (
     "frozen_manifest_hash",
     "runtime",
     "fitted_components",
+    "fitted_state_hash",
+    "data_kind",
     "seed",
 )
 
@@ -645,6 +650,33 @@ def _provenance_build_id(metadata: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def _fitted_state_hash(
+    outcome_model: object,
+    home_goal_model: object,
+    away_goal_model: object,
+) -> str:
+    """Hash fitted estimator payloads independently of mutable bundle metadata."""
+    component_hashes = {
+        "away_goal_model": joblib.hash(away_goal_model, hash_name="sha1", coerce_mmap=True),
+        "home_goal_model": joblib.hash(home_goal_model, hash_name="sha1", coerce_mmap=True),
+        "outcome_model": joblib.hash(outcome_model, hash_name="sha1", coerce_mmap=True),
+    }
+    return hashlib.sha256(
+        json.dumps(component_hashes, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _normalize_fitted_components(*components: Any) -> tuple[Any, ...]:
+    """Round-trip once so identity hashes the exact persisted fitted representation."""
+    payload = io.BytesIO()
+    joblib.dump(components, payload, compress=0)
+    payload.seek(0)
+    loaded = joblib.load(payload)
+    if not isinstance(loaded, tuple) or len(loaded) != len(components):
+        raise ValueError("fitted component serialization round-trip is malformed")
+    return loaded
+
+
 def _runtime_provenance() -> dict[str, str]:
     return {
         "joblib": version("joblib"),
@@ -719,6 +751,14 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     _validate_estimator_parameters(metadata["estimator_parameters"])
     _validate_string_mapping(metadata["runtime"], "runtime")
     _validate_string_mapping(metadata["fitted_components"], "fitted_components")
+    if re.fullmatch(r"[0-9a-f]{64}", str(metadata["fitted_state_hash"])) is None:
+        raise ValueError("model bundle provenance field fitted_state_hash is malformed")
+    if metadata["data_kind"] not in {"historical", "synthetic"}:
+        raise ValueError("model bundle provenance field data_kind is malformed")
+    if metadata["fitted_state_hash"] != _fitted_state_hash(
+        bundle.outcome_model, bundle.home_goal_model, bundle.away_goal_model
+    ):
+        raise ValueError("model bundle fitted state does not match its immutable identity")
     coverage_start, coverage_end = _validate_data_coverage(metadata["data_coverage"])
     if not coverage_start <= training_cutoff <= coverage_end:
         raise ValueError("model bundle provenance training_cutoff is outside data_coverage")
@@ -927,6 +967,9 @@ def train_outcome_model(
     metrics["uncalibrated"] = compute_classification_metrics(
         y_train, y_test, uncalibrated_probabilities
     )
+    calibrated, home_goal_model, away_goal_model = _normalize_fitted_components(
+        calibrated, home_goal_model, away_goal_model
+    )
 
     code_revision = _source_revision()
     source_tree_hash = _source_tree_hash()
@@ -944,6 +987,17 @@ def train_outcome_model(
     fitted_components = _fitted_component_provenance(
         calibrated, base_classifier, home_goal_model, away_goal_model
     )
+    fitted_state_hash = _fitted_state_hash(calibrated, home_goal_model, away_goal_model)
+    sources = data_coverage["sources"]
+    data_kind = (
+        "synthetic"
+        if any(
+            token in source.lower()
+            for source in sources
+            for token in ("synthetic", "demo", "fixture")
+        )
+        else "historical"
+    )
     build_manifest = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
@@ -959,6 +1013,8 @@ def train_outcome_model(
         "frozen_manifest_hash": holdout_contract["manifest_content_hash"],
         "runtime": runtime,
         "fitted_components": fitted_components,
+        "fitted_state_hash": fitted_state_hash,
+        "data_kind": data_kind,
         "seed": RANDOM_SEED,
     }
     build_id = _provenance_build_id(build_manifest)
@@ -999,6 +1055,8 @@ def train_outcome_model(
         "estimator_parameters": estimator_parameters,
         "data_coverage": data_coverage,
         "fitted_components": fitted_components,
+        "fitted_state_hash": fitted_state_hash,
+        "data_kind": data_kind,
         "oof_folds": fold_metadata,
         "metrics": metrics,
         "calibration_method": "sigmoid with sklearn FrozenEstimator",

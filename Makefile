@@ -1,9 +1,10 @@
-.PHONY: install lock lock-check init-db demo-data lint format format-check type test coverage pip-check security check run-api run-dashboard clean
+.PHONY: install lock lock-check init-db demo-data lint format format-check type test coverage pip-check bandit security check run-api run-dashboard clean
 
 UV ?= uv
 UV_RUN = $(UV) run --locked --extra dev
 PYTHON = .venv/bin/python
 TRACKED_PYTHON = $(shell git ls-files '*.py')
+BANDIT_TARGETS = api config dashboard db features migrations models scrapers scheduler.py backfill.py seed_accuracy.py
 
 install:
 	$(UV) sync --locked --extra dev
@@ -41,7 +42,10 @@ coverage:
 pip-check:
 	$(UV) pip check --python $(PYTHON)
 
-security: pip-check
+bandit:
+	$(UV_RUN) bandit -c .bandit -r $(BANDIT_TARGETS) -ll
+
+security: pip-check bandit
 	$(UV_RUN) pip-audit
 	$(UV_RUN) detect-secrets scan $$(git ls-files -co --exclude-standard) | $(PYTHON) -c 'import json, sys; results = json.load(sys.stdin)["results"]; [print(path) for path in results]; raise SystemExit(bool(results))'
 

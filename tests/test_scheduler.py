@@ -289,6 +289,42 @@ def test_lease_ownership_loss_is_reported_after_job_returns() -> None:
     assert caught.value.result.failures == ("lease-ownership-lost",)
 
 
+def test_scheduler_lease_guard_fences_stale_worker_before_persistence() -> None:
+    class LostLeaseDatabase:
+        def acquire_job_lease(self, *_args, **_kwargs) -> bool:
+            return True
+
+        def renew_job_lease(self, *_args, **_kwargs) -> bool:
+            return False
+
+        def owns_job_lease(self, *_args, **_kwargs) -> bool:
+            return False
+
+        def release_job_lease(self, *_args, **_kwargs) -> bool:
+            return False
+
+    writes: list[str] = []
+
+    def stale_job(*, lease_guard) -> JobResult:
+        time.sleep(0.03)
+        lease_guard()
+        writes.append("persisted")
+        return JobResult("fixtures", 1, 1, 0, 1)
+
+    with pytest.raises(JobExecutionError) as caught:
+        _run_with_lease(
+            "fixtures",
+            stale_job,
+            LostLeaseDatabase(),  # type: ignore[arg-type]
+            "owner-a",
+            1,
+            heartbeat_interval_seconds=0.01,
+        )
+
+    assert caught.value.result.failures == ("lease-ownership-lost",)
+    assert writes == []
+
+
 def test_scheduler_entrypoint_fails_closed_without_explicit_enable(monkeypatch) -> None:
     monkeypatch.delenv("ENABLE_SCHEDULER", raising=False)
     monkeypatch.setattr(scheduler_module, "build_scheduler", lambda: pytest.fail("must not build"))

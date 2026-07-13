@@ -51,6 +51,7 @@ def _engine(path: Path):
                     pred_away_win FLOAT,
                     pred_home_goals FLOAT,
                     pred_away_goals FLOAT,
+                    feature_data_cutoff TEXT,
                     actual_winner TEXT,
                     correct BOOLEAN,
                     created_at TEXT
@@ -79,6 +80,7 @@ def _insert(engine, **overrides: object) -> None:
         "pred_away_win": 0.2,
         "pred_home_goals": 1.4,
         "pred_away_goals": 0.9,
+        "feature_data_cutoff": "2026-06-30T00:00:00+00:00",
         "actual_winner": None,
         "correct": None,
         "created_at": "2026-07-01T00:00:00+00:00",
@@ -92,12 +94,14 @@ def _insert(engine, **overrides: object) -> None:
                     match_id, source, home_team, away_team, match_date, league_key,
                     model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win,
-                    pred_home_goals, pred_away_goals, actual_winner, correct, created_at
+                    pred_home_goals, pred_away_goals, feature_data_cutoff,
+                    actual_winner, correct, created_at
                 ) VALUES (
                     :match_id, :source, :home_team, :away_team, :match_date, :league_key,
                     :model_name, :model_version, :run_kind, :run_id, :artifact_id,
                     :pred_home_win, :pred_draw, :pred_away_win,
-                    :pred_home_goals, :pred_away_goals, :actual_winner, :correct, :created_at
+                    :pred_home_goals, :pred_away_goals, :feature_data_cutoff,
+                    :actual_winner, :correct, :created_at
                 )
                 """
             ),
@@ -124,6 +128,20 @@ def test_prediction_query_isolates_scope_and_selects_latest_duplicate(tmp_path: 
     assert rows.iloc[0]["run_id"] == "rerun"
     assert set(rows["run_kind"]) == {"live"}
     assert set(rows["model_version"]) == {"3.0.0"}
+
+
+def test_prediction_rows_expose_creation_and_feature_cutoff_timestamps(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "chronology.db")
+    _insert(engine)
+
+    rows = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0"),
+        evaluated=False,
+    )
+
+    assert rows.iloc[0]["created_at"] == "2026-07-01T00:00:00+00:00"
+    assert rows.iloc[0]["feature_data_cutoff"] == "2026-06-30T00:00:00+00:00"
 
 
 def test_prediction_query_filters_after_selecting_latest_duplicate(tmp_path: Path) -> None:
@@ -503,6 +521,35 @@ def test_evaluation_ignores_demo_selector_and_uses_backtest_context(
     assert any("BACKTEST · Frozen chronological holdout" in item.value for item in app.info)
     assert not any("SYNTHETIC DEMO" in item.value for item in app.warning)
     assert any(metric.label == "Holdout sample (n)" for metric in app.metric)
+
+
+def test_evaluation_suppresses_synthetic_bundle_metrics_with_unmistakable_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _engine(tmp_path / "synthetic-bundle.db")
+    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    metadata = {
+        "model_name": "temporal-stacked-xgboost",
+        "model_version": "synthetic-evaluation",
+        "data_provenance": "synthetic_fixture",
+        "data_coverage": {
+            "sources": ["synthetic"],
+            "competitions": ["synthetic"],
+            "seasons": ["2026"],
+        },
+        "metrics": {"sample_count": 50, "accuracy": 0.98, "log_loss": 0.1},
+    }
+    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+
+    with patch(
+        "models.train.load_model_bundle",
+        return_value=SimpleNamespace(metadata=metadata),
+    ):
+        app.sidebar.radio[0].set_value("Evaluation").run()
+
+    assert not app.exception
+    assert any("SYNTHETIC/DEMO MODEL BUNDLE" in item.value for item in app.warning)
+    assert not any(metric.label == "Holdout sample (n)" for metric in app.metric)
 
 
 def test_evaluation_missing_bundle_still_uses_backtest_context(

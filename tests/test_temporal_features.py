@@ -279,9 +279,11 @@ def test_fixture_feature_generation_loads_complete_history_below_operational_cei
     observed_match_ids: list[int] = []
     original_load_finished_matches = pipeline.load_finished_matches
 
-    def load_finished_matches(limit: int | None = None) -> pd.DataFrame:
+    def load_finished_matches(
+        limit: int | None = None, *, as_of: datetime | None = None
+    ) -> pd.DataFrame:
         observed_limits.append(limit)
-        return original_load_finished_matches(limit)
+        return original_load_finished_matches(limit, as_of=as_of)
 
     def build_features(frame: pd.DataFrame) -> pd.DataFrame:
         observed_match_ids.extend(frame["match_id"].tolist())
@@ -295,6 +297,43 @@ def test_fixture_feature_generation_loads_complete_history_below_operational_cei
     assert fixtures["match_id"].tolist() == [99]
     assert observed_limits == [pipeline_module.MAX_FEATURE_HISTORY_MATCHES + 1]
     assert observed_match_ids == [1, 2, 99]
+
+
+def test_live_fixture_features_exclude_finished_results_not_available_as_of_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _freeze_pipeline_clock(monkeypatch)
+    url = f"sqlite:///{tmp_path / 'future-finished-label.db'}"
+    migrate_database(url)
+    database = Database(url)
+    future_finished = _matches().iloc[1].to_dict()
+    future_finished.update(match_id=2, utc_date="2026-02-01T15:00:00Z")
+    database.upsert_matches([_matches().iloc[0].to_dict(), future_finished])
+    database.upsert_matches(
+        [
+            {
+                "match_id": 99,
+                "source": "test",
+                "utc_date": "2026-09-01T15:00:00Z",
+                "status": "SCHEDULED",
+                "home_team_name": "A",
+                "away_team_name": "B",
+            }
+        ]
+    )
+    observed_match_ids: list[int] = []
+    pipeline = FeaturePipeline(database)
+
+    def build_features(frame: pd.DataFrame) -> pd.DataFrame:
+        observed_match_ids.extend(frame["match_id"].tolist())
+        return frame
+
+    monkeypatch.setattr(pipeline, "build_features", build_features)
+
+    fixtures = pipeline.build_fixtures_predict_set(max_matches=1)
+
+    assert observed_match_ids == [1, 99]
+    assert fixtures.iloc[0]["feature_data_cutoff"] == pd.Timestamp("2024-01-01T15:00:00Z")
 
 
 def test_fixture_feature_generation_refuses_history_above_operational_ceiling(

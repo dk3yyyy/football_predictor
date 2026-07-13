@@ -9,6 +9,7 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import partial
+from inspect import signature
 from typing import Annotated
 from uuid import uuid4
 
@@ -109,6 +110,8 @@ def create_app(
     mutation_enabled: bool | None = None,
     mutation_api_key: str | None = None,
     cors_origins: list[str] | None = None,
+    generation_lease_ttl_seconds: int = 1800,
+    generation_heartbeat_interval_seconds: float | None = None,
 ) -> FastAPI:
     """Build an application with explicit, preview-safe dependencies and policy."""
     app = FastAPI(
@@ -128,6 +131,14 @@ def create_app(
     )
     app.state.generation_lock = threading.Lock()
     app.state.generation_lease_owner = f"api-{uuid4()}"
+    if generation_lease_ttl_seconds < 1:
+        raise ValueError("generation lease TTL must be positive")
+    app.state.generation_lease_ttl_seconds = generation_lease_ttl_seconds
+    app.state.generation_heartbeat_interval_seconds = (
+        max(0.1, generation_lease_ttl_seconds / 3)
+        if generation_heartbeat_interval_seconds is None
+        else generation_heartbeat_interval_seconds
+    )
 
     allowed_origins = _normalize_cors_origins(
         _cors_origins_from_env() if cors_origins is None else cors_origins
@@ -253,20 +264,59 @@ def create_app(
         if not app.state.generation_lock.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Prediction generation is already running.")
         lease_acquired = False
+        owner_id = f"{app.state.generation_lease_owner}:{uuid4()}"
+        stop_heartbeat = threading.Event()
+        lease_lost = threading.Event()
+        heartbeat_thread: threading.Thread | None = None
         try:
             lease_acquired = app.state.database.acquire_job_lease(
                 "prediction-generation",
-                app.state.generation_lease_owner,
-                ttl_seconds=1800,
+                owner_id,
+                ttl_seconds=app.state.generation_lease_ttl_seconds,
             )
             if not lease_acquired:
                 raise HTTPException(
                     status_code=409, detail="Prediction generation is already running."
                 )
-            predictions = app.state.prediction_generator(
-                persist=not parameters.preview,
-                max_matches=parameters.max_matches,
+
+            def heartbeat() -> None:
+                while not stop_heartbeat.wait(app.state.generation_heartbeat_interval_seconds):
+                    try:
+                        renewed = app.state.database.renew_job_lease(
+                            "prediction-generation",
+                            owner_id,
+                            ttl_seconds=app.state.generation_lease_ttl_seconds,
+                        )
+                    except Exception:
+                        logger.exception("Prediction-generation lease renewal failed")
+                        renewed = False
+                    if not renewed:
+                        lease_lost.set()
+                        return
+
+            def lease_guard() -> None:
+                if lease_lost.is_set() or not app.state.database.owns_job_lease(
+                    "prediction-generation", owner_id
+                ):
+                    lease_lost.set()
+                    raise RuntimeError("prediction-generation lease ownership lost")
+
+            heartbeat_thread = threading.Thread(
+                target=heartbeat,
+                name="lease-heartbeat-prediction-generation",
+                daemon=True,
             )
+            heartbeat_thread.start()
+            generator_parameters = signature(app.state.prediction_generator).parameters
+            supports_guard = "lease_guard" in generator_parameters
+            generator_kwargs: dict[str, object] = {
+                "persist": not parameters.preview,
+                "max_matches": parameters.max_matches,
+            }
+            if supports_guard:
+                generator_kwargs["lease_guard"] = lease_guard
+            predictions = app.state.prediction_generator(**generator_kwargs)
+            lease_guard()
             return {
                 "status": "preview" if parameters.preview else "success",
                 "generated_count": len(predictions),
@@ -282,10 +332,11 @@ def create_app(
             )
             raise HTTPException(status_code=500, detail="Prediction generation failed.") from None
         finally:
+            stop_heartbeat.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=2)
             if lease_acquired:
-                app.state.database.release_job_lease(
-                    "prediction-generation", app.state.generation_lease_owner
-                )
+                app.state.database.release_job_lease("prediction-generation", owner_id)
             app.state.generation_lock.release()
 
     @app.get("/metrics")

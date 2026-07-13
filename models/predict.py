@@ -1,7 +1,10 @@
 import json
 import logging
+from collections.abc import Callable
 from inspect import Parameter, signature
 from typing import Any
+
+import numpy as np
 
 from config.settings import MAX_PREDICTION_BATCH_SIZE
 from db.database import Database
@@ -9,6 +12,32 @@ from features.pipeline import FeaturePipeline
 from models.train import MODEL_BUNDLE_PATH, load_model_bundle
 
 logger = logging.getLogger(__name__)
+PROBABILITY_SUM_TOLERANCE = 1e-6
+
+
+def _validate_probability_matrix(value: object, expected_rows: int) -> np.ndarray:
+    """Fail closed on malformed model output before any forecast payload exists."""
+    try:
+        probabilities = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        raise ValueError("prediction probabilities must be a numeric matrix") from None
+    if probabilities.shape != (expected_rows, 3):
+        raise ValueError(
+            "prediction probability matrix has the wrong shape: "
+            f"expected {(expected_rows, 3)}, got {probabilities.shape}"
+        )
+    if not np.isfinite(probabilities).all():
+        raise ValueError("prediction probabilities must be finite")
+    if ((probabilities < 0.0) | (probabilities > 1.0)).any():
+        raise ValueError("prediction probabilities must be between 0 and 1")
+    if not np.allclose(
+        probabilities.sum(axis=1),
+        1.0,
+        rtol=0.0,
+        atol=PROBABILITY_SUM_TOLERANCE,
+    ):
+        raise ValueError("prediction probability rows must sum to 1")
+    return probabilities
 
 
 def get_predictions(
@@ -18,6 +47,7 @@ def get_predictions(
     pipeline: Any | None = None,
     persist: bool = True,
     max_matches: int = MAX_PREDICTION_BATCH_SIZE,
+    lease_guard: Callable[[], None] | None = None,
 ) -> list[dict]:
     """Generate live predictions with the exact schema and policy stored in the bundle."""
     if not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
@@ -56,7 +86,9 @@ def get_predictions(
     X_full["predicted_goal_diff"] = pred_home - pred_away
     if list(X_full.columns) != resolved_bundle.outcome_feature_names:
         raise ValueError("stacked inference schema does not match the model bundle")
-    probabilities = resolved_bundle.outcome_model.predict_proba(X_full)
+    probabilities = _validate_probability_matrix(
+        resolved_bundle.outcome_model.predict_proba(X_full), len(predict_df)
+    )
 
     metadata = resolved_bundle.metadata
     predictions = []
@@ -97,6 +129,8 @@ def get_predictions(
         predictions.append(record)
 
     if persist:
+        if lease_guard is not None:
+            lease_guard()
         resolved_database.log_predictions(predictions)
     for record in predictions:
         logger.info(

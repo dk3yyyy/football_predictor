@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from uuid import UUID
@@ -145,6 +146,74 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
     assert response.status_code == 200
     assert response.json() == {"status": "success", "generated_count": 1}
     assert calls == [{"persist": True, "max_matches": 100}]
+
+
+def test_generation_lease_heartbeat_renews_during_long_running_work(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database = _database(tmp_path)
+    renewals: list[str] = []
+    original_renew = database.renew_job_lease
+
+    def renew(job_name: str, owner_id: str, **kwargs) -> bool:
+        renewals.append(owner_id)
+        return original_renew(job_name, owner_id, **kwargs)
+
+    monkeypatch.setattr(database, "renew_job_lease", renew)
+
+    def generator(*, persist: bool, max_matches: int, lease_guard) -> list[dict]:
+        time.sleep(0.03)
+        lease_guard()
+        return []
+
+    app = create_app(
+        database=database,
+        prediction_generator=generator,
+        mutation_enabled=True,
+        mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
+        cors_origins=[],
+        generation_lease_ttl_seconds=1,
+        generation_heartbeat_interval_seconds=0.01,
+    )
+    response = TestClient(app).post(
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
+    )
+
+    assert response.status_code == 200
+    assert renewals
+
+
+def test_generation_lease_loss_fences_persistence_boundary(tmp_path: Path, monkeypatch) -> None:
+    database = _database(tmp_path)
+    writes: list[str] = []
+    monkeypatch.setattr(database, "renew_job_lease", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(database, "owns_job_lease", lambda *_args, **_kwargs: False)
+
+    def generator(*, persist: bool, max_matches: int, lease_guard) -> list[dict]:
+        assert persist is True
+        assert max_matches == 100
+        time.sleep(0.03)
+        lease_guard()
+        writes.append("persisted")
+        return []
+
+    app = create_app(
+        database=database,
+        prediction_generator=generator,
+        mutation_enabled=True,
+        mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
+        cors_origins=[],
+        generation_lease_ttl_seconds=1,
+        generation_heartbeat_interval_seconds=0.01,
+    )
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
+    )
+
+    assert response.status_code == 500
+    assert writes == []
 
 
 def test_generation_openapi_declares_required_bearer_authentication(tmp_path: Path) -> None:

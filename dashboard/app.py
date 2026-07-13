@@ -19,6 +19,7 @@ from dashboard.helpers import (
     evaluation_status,
     format_expected_goals,
     format_utc,
+    is_synthetic_bundle,
     list_prediction_scopes,
     load_prediction_metrics,
     load_prediction_rows,
@@ -158,6 +159,8 @@ def forecast_table(frame: pd.DataFrame) -> list[dict[str, str]]:
                     f"{home if pd.notna(home) else 'Unknown'} vs "
                     f"{away if pd.notna(away) else 'Unknown'}"
                 ),
+                "Prediction created (UTC)": format_utc(row.get("created_at")),
+                "Feature cutoff (UTC)": format_utc(row.get("feature_data_cutoff")),
                 "Top outcome": (
                     str(row.get("predicted_outcome"))
                     if pd.notna(row.get("predicted_outcome"))
@@ -190,6 +193,8 @@ def results_table(frame: pd.DataFrame) -> list[dict[str, str]]:
                     f"{home if pd.notna(home) else 'Unknown'} vs "
                     f"{away if pd.notna(away) else 'Unknown'}"
                 ),
+                "Prediction created (UTC)": format_utc(row.get("created_at")),
+                "Feature cutoff (UTC)": format_utc(row.get("feature_data_cutoff")),
                 "Forecast": (
                     str(row.get("predicted_outcome"))
                     if pd.notna(row.get("predicted_outcome"))
@@ -219,6 +224,10 @@ def render_forecasts(records: list[dict[str, str]]) -> None:
                 "Model-estimated goals (not an exact-score forecast): "
                 f"{record['Model-estimated goals']}"
             )
+            st.caption(
+                f"Prediction created: {record['Prediction created (UTC)']} · "
+                f"Feature data cutoff: {record['Feature cutoff (UTC)']}"
+            )
 
 
 def render_results(records: list[dict[str, str]]) -> None:
@@ -230,6 +239,10 @@ def render_results(records: list[dict[str, str]]) -> None:
                 f"Actual: {record['Actual']}"
             )
             st.write(f"Home {record['Home']} · Draw {record['Draw']} · Away {record['Away']}")
+            st.caption(
+                f"Prediction created: {record['Prediction created (UTC)']} · "
+                f"Feature data cutoff: {record['Feature cutoff (UTC)']}"
+            )
 
 
 explicit_database_url = os.environ.get("DATABASE_URL")
@@ -379,6 +392,15 @@ elif page == "Evaluation":
             language="bash",
         )
     else:
+        if is_synthetic_bundle(bundle.metadata):
+            st.warning(
+                "SYNTHETIC/DEMO MODEL BUNDLE · Holdout metrics are suppressed because this "
+                "artifact was fitted from synthetic or demo-labelled data. It is interface and "
+                "pipeline evidence only, not model-performance evidence.",
+                icon="🧪",
+            )
+            st.warning(RESPONSIBLE_USE)
+            st.stop()
         report = build_holdout_report(bundle.metadata)
         st.caption(
             f"Model {report['model_name']} · Version {report['model_version']} · "

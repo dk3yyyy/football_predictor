@@ -72,6 +72,8 @@ def _provenance_build_id(metadata: dict[str, object]) -> str:
         "frozen_manifest_hash",
         "runtime",
         "fitted_components",
+        "fitted_state_hash",
+        "data_kind",
         "seed",
     )
     return hashlib.sha256(
@@ -83,7 +85,10 @@ def _provenance_build_id(metadata: dict[str, object]) -> str:
     ).hexdigest()
 
 
-def _valid_provenance() -> dict[str, object]:
+def _valid_provenance(
+    fitted_models: tuple[object, object, object] | None = None,
+) -> dict[str, object]:
+    fitted_models = fitted_models or ({}, {}, {})
     outcome_features = MODEL_FEATURES + [
         "predicted_home_goals",
         "predicted_away_goals",
@@ -126,6 +131,8 @@ def _valid_provenance() -> dict[str, object]:
             "outcome_base_model": "sklearn.pipeline.Pipeline",
             "outcome_model": "sklearn.calibration.CalibratedClassifierCV",
         },
+        "fitted_state_hash": train_module._fitted_state_hash(*fitted_models),
+        "data_kind": "historical",
         "seed": 42,
     }
     metadata["build_id"] = _provenance_build_id(metadata)
@@ -604,6 +611,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
         "estimator_parameters",
         "data_coverage",
         "frozen_manifest_hash",
+        "fitted_state_hash",
     } <= first.metadata.keys()
     assert len(first.metadata["build_id"]) == 64
     assert first.metadata["frozen_manifest_hash"]
@@ -618,12 +626,35 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
     }
 
 
-def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:
-    metadata = _valid_provenance()
+def test_model_bundle_load_rejects_component_state_swap_under_original_identity(
+    tmp_path: Path,
+) -> None:
+    original_models = ({"kind": "outcome"}, {"kind": "home"}, {"kind": "away"})
+    metadata = _valid_provenance(original_models)
     bundle = ModelBundle(
-        outcome_model={"kind": "outcome"},
-        home_goal_model={"kind": "home"},
-        away_goal_model={"kind": "away"},
+        outcome_model=original_models[0],
+        home_goal_model=original_models[1],
+        away_goal_model=original_models[2],
+        feature_names=MODEL_FEATURES,
+        outcome_feature_names=cast(list[str], metadata["outcome_feature_names"]),
+        metadata=metadata,
+    )
+    artifact = tmp_path / "original.joblib"
+    save_model_bundle(bundle, artifact)
+    bundle.home_goal_model = {"kind": "different-fitted-state"}
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="fitted state"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_round_trip_enforces_schema_and_metadata(tmp_path: Path) -> None:
+    original_models = ({"kind": "outcome"}, {"kind": "home"}, {"kind": "away"})
+    metadata = _valid_provenance(original_models)
+    bundle = ModelBundle(
+        outcome_model=original_models[0],
+        home_goal_model=original_models[1],
+        away_goal_model=original_models[2],
         feature_names=MODEL_FEATURES,
         outcome_feature_names=MODEL_FEATURES
         + [

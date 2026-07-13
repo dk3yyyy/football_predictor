@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
+import pytest
 from sqlalchemy import text
 
 import predict_advanced
@@ -24,6 +26,14 @@ class GoalModel:
 class OutcomeModel:
     def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
         return np.tile(np.array([0.2, 0.3, 0.5]), (len(frame), 1))
+
+
+class MalformedOutcomeModel:
+    def __init__(self, probabilities: Any):
+        self.probabilities = probabilities
+
+    def predict_proba(self, _frame: pd.DataFrame) -> Any:
+        return self.probabilities
 
 
 class Bundle:
@@ -123,6 +133,52 @@ def test_preview_generation_returns_predictions_without_writing(tmp_path: Path) 
     assert len(predictions) == 1
     with database.engine.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("persist", [False, True])
+@pytest.mark.parametrize(
+    "probabilities",
+    [
+        np.array([0.2, 0.3, 0.5]),
+        np.array([[0.2, 0.8]]),
+        np.array([[0.2, 0.3, 0.4, 0.1]]),
+        np.array([[np.nan, 0.4, 0.6]]),
+        np.array([[np.inf, 0.0, 0.0]]),
+        np.array([[-0.1, 0.5, 0.6]]),
+        np.array([[0.8, 0.8, -0.6]]),
+        np.array([[0.2, 0.2, 0.2]]),
+    ],
+)
+def test_generation_rejects_malformed_probability_matrix_before_payload_or_write(
+    tmp_path: Path, persist: bool, probabilities: Any
+) -> None:
+    url = f"sqlite:///{tmp_path / f'malformed-{persist}.db'}"
+    migrate_database(url)
+    database = Database(url)
+    bundle = Bundle()
+    setattr(bundle, "outcome_model", MalformedOutcomeModel(probabilities))
+
+    with pytest.raises(ValueError, match="probabilit"):
+        get_predictions(
+            database=database,
+            bundle=bundle,
+            pipeline=Pipeline(),
+            persist=persist,
+        )
+
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
+
+
+def test_generation_retains_valid_probability_ties_for_explicit_downstream_abstention() -> None:
+    bundle = Bundle()
+    setattr(bundle, "outcome_model", MalformedOutcomeModel(np.array([[0.4, 0.4, 0.2]])))
+
+    predictions = get_predictions(bundle=bundle, pipeline=Pipeline(), persist=False)
+
+    assert predictions[0]["pred_away_win"] == pytest.approx(0.4)
+    assert predictions[0]["pred_draw"] == pytest.approx(0.4)
+    assert predictions[0]["confidence"] == pytest.approx(0.4)
 
 
 def test_batch_compatibility_entrypoint_filters_a_read_only_preview(monkeypatch) -> None:
