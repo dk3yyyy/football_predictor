@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -234,6 +235,22 @@ def test_database_lease_renewal_is_owner_checked(tmp_path) -> None:
         ).one() == ("owner-a", 170)
 
 
+def test_database_fenced_write_rejects_expired_owner(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'expired-fence.db'}"
+    migrate_database(url)
+    database = Database(url)
+    assert database.acquire_job_lease("fixtures", "owner-a", ttl_seconds=1, now_epoch=1)
+
+    with pytest.raises(RuntimeError, match="lease ownership lost"):
+        database.upsert_matches(
+            [{"match_id": 1, "source": "fixture"}],
+            lease_fence=("fixtures", "owner-a"),
+        )
+
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one() == 0
+
+
 def test_lease_heartbeat_prevents_overlap_after_initial_ttl(tmp_path) -> None:
     url = f"sqlite:///{tmp_path / 'lease-heartbeat.db'}"
     migrate_database(url)
@@ -323,6 +340,56 @@ def test_scheduler_lease_guard_fences_stale_worker_before_persistence() -> None:
 
     assert caught.value.result.failures == ("lease-ownership-lost",)
     assert writes == []
+
+
+def test_scheduler_fence_rejects_ownership_transfer_after_guard(tmp_path, monkeypatch) -> None:
+    url = f"sqlite:///{tmp_path / 'scheduler-fence-race.db'}"
+    migrate_database(url)
+    database = Database(url)
+    original_owns = database.owns_job_lease
+    ownership_checks = 0
+
+    def transfer_after_successful_check(job_name: str, owner_id: str) -> bool:
+        nonlocal ownership_checks
+        owns = original_owns(job_name, owner_id)
+        ownership_checks += 1
+        if owns and ownership_checks == 2:
+            with database.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE job_leases SET owner_id='owner-b', expires_at=9999999999 "
+                        "WHERE job_name=:job_name"
+                    ),
+                    {"job_name": job_name},
+                )
+        return owns
+
+    monkeypatch.setattr(database, "owns_job_lease", transfer_after_successful_check)
+
+    class PersistableFixtureScraper:
+        def scrape_fixtures(self, league_key: str, days_ahead: int) -> list[dict]:
+            return [{"match_id": 1, "source": "fixture"}]
+
+    job = partial(
+        job_fixtures,
+        database=database,
+        scraper=PersistableFixtureScraper(),
+        leagues={"premier_league": "PL"},
+    )
+
+    with pytest.raises(JobExecutionError) as caught:
+        _run_with_lease(
+            "fixtures",
+            job,
+            database,
+            "owner-a",
+            60,
+            heartbeat_interval_seconds=100,
+        )
+
+    assert caught.value.result.rows_written == 0
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one() == 0
 
 
 def test_scheduler_entrypoint_fails_closed_without_explicit_enable(monkeypatch) -> None:

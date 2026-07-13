@@ -315,6 +315,8 @@ def create_app(
             }
             if supports_guard:
                 generator_kwargs["lease_guard"] = lease_guard
+            if "lease_fence" in generator_parameters:
+                generator_kwargs["lease_fence"] = ("prediction-generation", owner_id)
             predictions = app.state.prediction_generator(**generator_kwargs)
             lease_guard()
             return {

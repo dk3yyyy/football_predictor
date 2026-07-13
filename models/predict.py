@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from config.settings import MAX_PREDICTION_BATCH_SIZE
-from db.database import Database
+from db.database import Database, LeaseFence
 from features.pipeline import FeaturePipeline
 from models.train import MODEL_BUNDLE_PATH, load_model_bundle
 
@@ -48,6 +48,7 @@ def get_predictions(
     persist: bool = True,
     max_matches: int = MAX_PREDICTION_BATCH_SIZE,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> list[dict]:
     """Generate live predictions with the exact schema and policy stored in the bundle."""
     if not 1 <= max_matches <= MAX_PREDICTION_BATCH_SIZE:
@@ -131,7 +132,10 @@ def get_predictions(
     if persist:
         if lease_guard is not None:
             lease_guard()
-        resolved_database.log_predictions(predictions)
+        if lease_fence is None:
+            resolved_database.log_predictions(predictions)
+        else:
+            resolved_database.log_predictions(predictions, lease_fence=lease_fence)
     for record in predictions:
         logger.info(
             "PREDICT: %s vs %s | Home: %.1f%% | Draw: %.1f%% | Away: %.1f%%",

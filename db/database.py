@@ -20,8 +20,10 @@ import json
 import logging
 import math
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import (
     Boolean,
@@ -65,6 +67,7 @@ VALID_PREDICTION_PROBABILITIES_SQL = """(
     AND abs((pred_home_win + pred_draw + pred_away_win) - 1.0) <= 0.000001
 )"""
 VALID_MATCH_OUTCOMES = {"HOME_TEAM", "DRAW", "AWAY_TEAM"}
+LeaseFence = tuple[str, str]
 
 
 def _validate_actual_winner(actual_winner: str) -> None:
@@ -449,12 +452,13 @@ class Database:
 
     # ── Generic upsert ────────────────────────────────────────────────────────
 
-    def upsert_matches(self, records: list[dict]) -> int:
+    def upsert_matches(self, records: list[dict], *, lease_fence: LeaseFence | None = None) -> int:
         """Insert or update matches (keyed on match_id + source)."""
         return self._upsert(
             matches,
             self._normalize_identity(records, ["match_id", "source"]),
             conflict_cols=["match_id", "source"],
+            lease_fence=lease_fence,
         )
 
     def upsert_standings(self, records: list[dict]) -> int:
@@ -467,13 +471,18 @@ class Database:
     def upsert_teams(self, records: list[dict]) -> int:
         return self._upsert(teams, records, conflict_cols=["team_id"])
 
-    def insert_match_details(self, record: dict) -> int:
+    def insert_match_details(self, record: dict, *, lease_fence: LeaseFence | None = None) -> int:
         """Serialise JSON fields and insert."""
         row = self._normalize_identity([record], ["source", "match_id"])[0]
         for field in ("lineups", "goals", "bookings", "subs"):
             if isinstance(row.get(field), (dict, list)):
                 row[field] = json.dumps(row[field])
-        return self._upsert(match_details, [row], conflict_cols=["source", "match_id"])
+        return self._upsert(
+            match_details,
+            [row],
+            conflict_cols=["source", "match_id"],
+            lease_fence=lease_fence,
+        )
 
     def insert_xg_stats(self, records: list[dict]) -> int:
         return self._upsert(
@@ -502,16 +511,19 @@ class Database:
             conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
         )
 
-    def insert_injuries(self, records: list[dict]) -> int:
+    def insert_injuries(self, records: list[dict], *, lease_fence: LeaseFence | None = None) -> int:
         return self._upsert(
             injury_reports,
             self._normalize_identity(
                 records, ["source", "team_name", "player_name", "status", "scraped_at"]
             ),
             conflict_cols=["source", "team_name", "player_name", "status", "scraped_at"],
+            lease_fence=lease_fence,
         )
 
-    def insert_squad_stats(self, stats: dict[str, list[dict]]) -> int:
+    def insert_squad_stats(
+        self, stats: dict[str, list[dict]], *, lease_fence: LeaseFence | None = None
+    ) -> int:
         """Atomically persist one xG/possession/defense scrape snapshot."""
         groups = (
             (
@@ -531,14 +543,14 @@ class Database:
             ),
         )
         written = 0
-        with self.engine.begin() as conn:
+        with self._write_transaction(lease_fence) as conn:
             for table, records, conflict_cols in groups:
                 written += self._upsert_connection(
                     conn, table, self._normalize_identity(records, conflict_cols), conflict_cols
                 )
         return written
 
-    def insert_odds(self, records: list[dict]) -> int:
+    def insert_odds(self, records: list[dict], *, lease_fence: LeaseFence | None = None) -> int:
         return self._upsert(
             odds_table,
             self._normalize_identity(
@@ -560,6 +572,7 @@ class Database:
                 "match_date",
                 "scraped_at",
             ],
+            lease_fence=lease_fence,
         )
 
     def _prepare_prediction(self, record: dict) -> dict:
@@ -626,11 +639,13 @@ class Database:
             record["features_json"] = json.dumps(record["features_json"])
         return self._filter_cols(predictions_log, record)
 
-    def log_prediction(self, record: dict) -> int:
+    def log_prediction(self, record: dict, *, lease_fence: LeaseFence | None = None) -> int:
         """Transactionally upsert one prediction and return its stable database ID."""
-        return self.log_predictions([record])[0]
+        return self.log_predictions([record], lease_fence=lease_fence)[0]
 
-    def log_predictions(self, records: list[dict]) -> list[int]:
+    def log_predictions(
+        self, records: list[dict], *, lease_fence: LeaseFence | None = None
+    ) -> list[int]:
         """Atomically insert a batch while preserving the first accepted forecast payload."""
         if not records:
             return []
@@ -644,7 +659,7 @@ class Database:
             "artifact_id",
         )
         prediction_ids: list[int] = []
-        with self.engine.begin() as conn:
+        with self._write_transaction(lease_fence) as conn:
             for clean in clean_records:
                 identity = {field: clean[field] for field in identity_fields}
                 existing = (
@@ -738,14 +753,16 @@ class Database:
                 {"w": actual_winner, "c": correct, "id": row_id},
             )
 
-    def persist_results_and_reconcile(self, records: list[dict]) -> int:
+    def persist_results_and_reconcile(
+        self, records: list[dict], *, lease_fence: LeaseFence | None = None
+    ) -> int:
         """Atomically persist provider-scoped results and evaluate matching forecasts."""
         clean = self._normalize_identity(records, ["match_id", "source"])
         for record in clean:
             winner = record.get("winner")
             if winner is not None:
                 _validate_actual_winner(winner)
-        with self.engine.begin() as conn:
+        with self._write_transaction(lease_fence) as conn:
             written = self._upsert_connection(conn, matches, clean, ["match_id", "source"])
             for record in clean:
                 winner = record.get("winner")
@@ -969,10 +986,36 @@ class Database:
             clean_records.append(clean)
         return clean_records
 
-    def _upsert(self, table: Table, records: list[dict], conflict_cols: list[str]) -> int:
+    @contextmanager
+    def _write_transaction(self, lease_fence: LeaseFence | None = None) -> Iterator[Any]:
+        """Hold the lease row lock while validating ownership and writing."""
+        with self.engine.begin() as conn:
+            if lease_fence is not None:
+                job_name, owner_id = lease_fence
+                if not job_name.strip() or not owner_id.strip():
+                    raise ValueError("job lease fence requires non-blank identity")
+                result = conn.execute(
+                    text(
+                        "UPDATE job_leases SET expires_at=expires_at "
+                        "WHERE job_name=:job_name AND owner_id=:owner_id AND expires_at >= :now"
+                    ),
+                    {"job_name": job_name, "owner_id": owner_id, "now": int(time.time())},
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError("job lease ownership lost")
+            yield conn
+
+    def _upsert(
+        self,
+        table: Table,
+        records: list[dict],
+        conflict_cols: list[str],
+        *,
+        lease_fence: LeaseFence | None = None,
+    ) -> int:
         if not records:
             return 0
-        with self.engine.begin() as conn:
+        with self._write_transaction(lease_fence) as conn:
             return self._upsert_connection(conn, table, records, conflict_cols)
 
     def _upsert_connection(

@@ -216,6 +216,78 @@ def test_generation_lease_loss_fences_persistence_boundary(tmp_path: Path, monke
     assert writes == []
 
 
+def test_generation_fence_rejects_ownership_transfer_after_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database = _database(tmp_path)
+    original_owns = database.owns_job_lease
+    transferred = False
+    received_fences: list[object] = []
+
+    def transfer_after_successful_check(job_name: str, owner_id: str) -> bool:
+        nonlocal transferred
+        owns = original_owns(job_name, owner_id)
+        if owns and not transferred:
+            with database.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE job_leases SET owner_id='other-owner', expires_at=9999999999 "
+                        "WHERE job_name=:job_name"
+                    ),
+                    {"job_name": job_name},
+                )
+            transferred = True
+        return owns
+
+    monkeypatch.setattr(database, "owns_job_lease", transfer_after_successful_check)
+
+    def generator(*, persist: bool, max_matches: int, lease_guard, lease_fence=None) -> list[dict]:
+        assert persist is True
+        assert max_matches == 100
+        received_fences.append(lease_fence)
+        lease_guard()
+        database.log_predictions(
+            [
+                {
+                    "match_id": 1,
+                    "source": "fixture",
+                    "match_date": "2026-08-15T15:00:00+00:00",
+                    "model_name": "model",
+                    "model_version": "1",
+                    "run_kind": "live",
+                    "run_id": "run",
+                    "artifact_id": "artifact",
+                    "feature_data_cutoff": "2026-08-01T00:00:00+00:00",
+                    "pred_home_win": 0.6,
+                    "pred_draw": 0.2,
+                    "pred_away_win": 0.2,
+                    "created_at": "2026-08-02T00:00:00+00:00",
+                }
+            ],
+            lease_fence=lease_fence,
+        )
+        return []
+
+    app = create_app(
+        database=database,
+        prediction_generator=generator,
+        mutation_enabled=True,
+        mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
+        cors_origins=[],
+    )
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
+    )
+
+    assert response.status_code == 500
+    assert transferred
+    assert len(received_fences) == 1
+    assert received_fences[0] is not None
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
+
+
 def test_generation_openapi_declares_required_bearer_authentication(tmp_path: Path) -> None:
     schema = (
         _client(_database(tmp_path), enabled=True, key="test-mutation-key-0000000000000001")

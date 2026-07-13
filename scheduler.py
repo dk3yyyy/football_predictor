@@ -20,7 +20,7 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import text
 
 from config import settings
-from db.database import Database
+from db.database import Database, LeaseFence
 from scrapers.fbref import FBrefScraper
 from scrapers.football_data import FootballDataScraper
 from scrapers.injuries import InjuryScraper
@@ -56,12 +56,21 @@ def _raise_if_failed(result: JobResult) -> JobResult:
     return result
 
 
+def _fenced_write(
+    method: Callable[..., int], payload: object, lease_fence: LeaseFence | None
+) -> int:
+    if lease_fence is None:
+        return method(payload)
+    return method(payload, lease_fence=lease_fence)
+
+
 def job_fixtures(
     database: Any | None = None,
     scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
@@ -78,7 +87,7 @@ def job_fixtures(
             fixtures = scraper.scrape_fixtures(league_key, days_ahead=14)
             if lease_guard is not None:
                 lease_guard()
-            rows += database.upsert_matches(fixtures)
+            rows += _fenced_write(database.upsert_matches, fixtures, lease_fence)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -92,6 +101,7 @@ def _backfill_match_details(
     database: Database,
     scraper: FootballDataScraper,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> tuple[int, tuple[str, ...]]:
     with database.engine.connect() as connection:
         rows = (
@@ -121,7 +131,7 @@ def _backfill_match_details(
             detail["source"] = "football-data.org"
             if lease_guard is not None:
                 lease_guard()
-            database.insert_match_details(detail)
+            _fenced_write(database.insert_match_details, detail, lease_fence)
             stored += 1
         except Exception:
             failures.append(str(match_id))
@@ -135,6 +145,7 @@ def job_results(
     *,
     leagues: Mapping[str, str | None] | None = None,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FootballDataScraper()
@@ -151,12 +162,14 @@ def job_results(
             results = scraper.scrape_results(league_key, days_back=3)
             if lease_guard is not None:
                 lease_guard()
-            written += database.persist_results_and_reconcile(results)
+            written += _fenced_write(database.persist_results_and_reconcile, results, lease_fence)
             succeeded += 1
         except Exception:
             failures.append(league_key)
             logger.exception("Result scrape failed for league=%s", league_key)
-    detail_rows, detail_failures = _backfill_match_details(database, scraper, lease_guard)
+    detail_rows, detail_failures = _backfill_match_details(
+        database, scraper, lease_guard, lease_fence
+    )
     failures.extend(f"match:{match_id}" for match_id in detail_failures)
     result = JobResult(
         "results",
@@ -177,6 +190,7 @@ def job_squad_stats(
     leagues: Mapping[str, str | None] | None = None,
     season: int | None = None,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or FBrefScraper()
@@ -198,7 +212,7 @@ def job_squad_stats(
             stats = scraper.scrape_all_stats(league_key, season)
             if lease_guard is not None:
                 lease_guard()
-            rows_written += database.insert_squad_stats(stats)
+            rows_written += _fenced_write(database.insert_squad_stats, stats, lease_fence)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -217,6 +231,7 @@ def job_injuries(
     scraper: InjuryScraper | None = None,
     *,
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or InjuryScraper()
@@ -226,7 +241,7 @@ def job_injuries(
         injuries = scraper.scrape_all_teams()
         if lease_guard is not None:
             lease_guard()
-        rows = database.insert_injuries(injuries)
+        rows = _fenced_write(database.insert_injuries, injuries, lease_fence)
     except Exception:
         logger.exception("Injury scrape failed")
         raise JobExecutionError(JobResult("injuries", 1, 0, 1, 0, ("all-teams",))) from None
@@ -239,6 +254,7 @@ def job_odds(
     *,
     leagues: Iterable[str] = tuple(ODDSPORTAL_LEAGUES),
     lease_guard: Callable[[], None] | None = None,
+    lease_fence: LeaseFence | None = None,
 ) -> JobResult:
     database = database or Database()
     scraper = scraper or OddsScraper()
@@ -252,7 +268,7 @@ def job_odds(
             odds = scraper.scrape_league_odds(league_key)
             if lease_guard is not None:
                 lease_guard()
-            rows += database.insert_odds(odds)
+            rows += _fenced_write(database.insert_odds, odds, lease_fence)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -352,9 +368,12 @@ def _run_with_lease(
 
     try:
         parameters = signature(function).parameters
-        result = (
-            function(**{"lease_guard": lease_guard}) if "lease_guard" in parameters else function()
-        )
+        function_kwargs: dict[str, object] = {}
+        if "lease_guard" in parameters:
+            function_kwargs["lease_guard"] = lease_guard
+        if "lease_fence" in parameters:
+            function_kwargs["lease_fence"] = (job_name, owner_id)
+        result = function(**function_kwargs)
         lease_guard()
         return result
     finally:
