@@ -55,10 +55,11 @@ class Pipeline:
             [
                 {
                     "match_id": 501,
+                    "source": "fixture",
                     "home_team_name": "Home",
                     "away_team_name": "Away",
                     "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
-                    "feature_data_cutoff": pd.Timestamp("2026-08-01T15:00:00Z"),
+                    "feature_data_cutoff": pd.Timestamp("2026-07-01T15:00:00Z"),
                     "league_key": "premier_league",
                     "rating": 1.0,
                 }
@@ -95,7 +96,7 @@ def test_generation_rerun_does_not_erase_recorded_result(tmp_path: Path) -> None
     migrate_database(url)
     database = Database(url)
     get_predictions(database=database, bundle=Bundle(), pipeline=Pipeline())
-    database.update_predictions_for_match(501, "HOME_TEAM")
+    database.update_predictions_for_match("fixture", 501, "HOME_TEAM")
 
     get_predictions(database=database, bundle=Bundle(), pipeline=Pipeline())
 

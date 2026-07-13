@@ -40,6 +40,7 @@ class PredictionScope:
     run_kind: str
     model_name: str
     model_version: str
+    artifact_id: str = "artifact-1"
 
     def __post_init__(self) -> None:
         if self.run_kind not in VALID_RUN_KINDS:
@@ -52,7 +53,7 @@ class PredictionScope:
             "backtest": "Retrospective backtest rows",
             "demo": "Synthetic demo",
         }[self.run_kind]
-        return f"{kind} · {self.model_name} · {self.model_version}"
+        return f"{kind} · {self.model_name} · {self.model_version} · {self.artifact_id[:12]}"
 
 
 def _prediction_count(database_url: str) -> int:
@@ -87,11 +88,12 @@ def list_prediction_scopes(engine: Engine) -> list[PredictionScope]:
     """Return stored, public dashboard scopes without combining their metrics."""
     query = text(
         f"""
-        SELECT run_kind, model_name, model_version, MAX(COALESCE(created_at, '')) AS latest
+        SELECT run_kind, model_name, model_version, artifact_id,
+               MAX(COALESCE(created_at, '')) AS latest
         FROM predictions_log
         WHERE run_kind IN ('live', 'backtest', 'demo')
           AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
-        GROUP BY run_kind, model_name, model_version
+        GROUP BY run_kind, model_name, model_version, artifact_id
         ORDER BY CASE run_kind WHEN 'live' THEN 0 WHEN 'backtest' THEN 1 ELSE 2 END,
                  latest DESC, model_name, model_version
         """
@@ -103,6 +105,7 @@ def list_prediction_scopes(engine: Engine) -> list[PredictionScope]:
             run_kind=str(row["run_kind"]),
             model_name=str(row["model_name"]),
             model_version=str(row["model_version"]),
+            artifact_id=str(row["artifact_id"]),
         )
         for row in rows
     ]
@@ -128,19 +131,21 @@ def load_prediction_rows(
     query = text(
         f"""
         WITH ranked AS (
-            SELECT id, match_id, match_date, home_team, away_team, league_key,
+            SELECT id, source, match_id, match_date, home_team, away_team, league_key,
                    model_name, model_version, run_kind, run_id, artifact_id,
                    pred_home_win, pred_draw, pred_away_win,
                    pred_home_goals, pred_away_goals,
                    actual_winner, correct, created_at,
                    ROW_NUMBER() OVER (
-                       PARTITION BY match_id, model_name, model_version, run_kind, artifact_id
+                       PARTITION BY source, match_id, model_name, model_version,
+                                    run_kind, artifact_id
                        ORDER BY COALESCE(created_at, '') DESC, id DESC
                    ) AS row_number
             FROM predictions_log
             WHERE run_kind = :run_kind
               AND model_name = :model_name
               AND model_version = :model_version
+              AND artifact_id = :artifact_id
               AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
         ), selected AS (
             SELECT * FROM ranked
@@ -157,6 +162,7 @@ def load_prediction_rows(
         "run_kind": scope.run_kind,
         "model_name": scope.model_name,
         "model_version": scope.model_version,
+        "artifact_id": scope.artifact_id,
     }
     if from_date:
         params["from_date"] = from_date
@@ -174,7 +180,9 @@ def load_prediction_rows(
         "pred_draw": "Draw",
         "pred_away_win": "Away",
     }
+    tied = probabilities.eq(probabilities.max(axis=1), axis=0).sum(axis=1) != 1
     frame["predicted_outcome"] = probabilities.idxmax(axis=1).map(probability_labels)
+    frame.loc[tied, "predicted_outcome"] = "Abstain"
     frame["top_outcome_probability"] = probabilities.max(axis=1)
     return frame
 

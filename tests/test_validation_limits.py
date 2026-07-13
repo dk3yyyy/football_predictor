@@ -95,9 +95,9 @@ def test_date_range_rejects_unknown_fields() -> None:
 
 
 def test_run_kind_types_encode_live_backtest_visibility() -> None:
-    public_adapter = TypeAdapter(PublicPredictionRunKind)
-    evaluation_adapter = TypeAdapter(EvaluationRunKind)
-    persisted_adapter = TypeAdapter(PersistedRunKind)
+    public_adapter: TypeAdapter[PublicPredictionRunKind] = TypeAdapter(PublicPredictionRunKind)
+    evaluation_adapter: TypeAdapter[EvaluationRunKind] = TypeAdapter(EvaluationRunKind)
+    persisted_adapter: TypeAdapter[PersistedRunKind] = TypeAdapter(PersistedRunKind)
 
     assert {public_adapter.validate_python(value) for value in ("live", "demo")} == {
         "live",

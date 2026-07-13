@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from importlib import resources
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from sqlalchemy import CheckConstraint, Index, UniqueConstraint, create_engine, 
 from config.settings import DATABASE_URL
 from db.database import metadata as application_metadata
 
-HEAD_REVISION = "0003_persistence_invariants"
+HEAD_REVISION = "0004_backend_safety"
 EXPECTED_COLUMNS = {
     table_name: {
         column.name: (str(column.type).upper(), column.nullable) for column in table.columns
@@ -152,7 +153,7 @@ def _prepare_sqlite_migration(url: str) -> None:
     database_path.parent.mkdir(parents=True, exist_ok=True)
     if not database_path.is_file() or database_path.stat().st_size == 0:
         return
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection:
         has_version_table = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
         ).fetchone()
@@ -169,8 +170,8 @@ def _prepare_sqlite_migration(url: str) -> None:
         backup_path.chmod(0o600)
         try:
             with (
-                sqlite3.connect(database_path) as source,
-                sqlite3.connect(backup_path) as backup,
+                closing(sqlite3.connect(database_path)) as source,
+                closing(sqlite3.connect(backup_path)) as backup,
             ):
                 source.backup(backup)
                 integrity = backup.execute("PRAGMA integrity_check").fetchone()

@@ -201,7 +201,7 @@ make security
 make check
 ```
 
-`make check` verifies the lockfile, Ruff lint/format over every tracked Python file, mypy, coverage across the API, dashboard, scheduler, migrations, model training/serving and supporting packages with a 69% minimum, installed-package consistency, dependency advisories and tracked-file secret scanning. `make security` and therefore `make check` may need network access for current advisory data. GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14.
+`make check` verifies the lockfile, Ruff lint/format and mypy over every tracked Python file, coverage across the API, dashboard, scheduler, migrations, model training/serving and supporting packages with a 69% minimum, installed-package consistency, dependency advisories and tracked-file secret scanning. `make security` and therefore `make check` may need network access for current advisory data. GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14.
 
 Focused dashboard and documentation contracts:
 
@@ -221,7 +221,7 @@ uv run --locked --extra dev pytest \
 
 Football-data.org is the main authenticated fixture/result source. Other scraper modules are experimental and may be affected by site changes, robots policies, throttling or incomplete historical coverage. The project does not bundle third-party datasets.
 
-Schema changes use explicit Alembic migrations. Before the first legacy SQLite upgrade, SQLite's online backup API writes `*.pre-0001_harden.bak` with owner-only permissions and verifies its integrity, including committed WAL state. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
+Schema changes use explicit Alembic migrations. Before an SQLite database advances to the current `0004_backend_safety` revision, SQLite's online backup API writes `*.pre-0004_backend_safety.bak` with owner-only permissions and verifies its integrity, including committed WAL state. The suffix follows the current migration head as revisions advance. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
 
 Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=synthetic-demo-model`, `model_version=fixture-v1` and `run_kind=demo`. They are interface fixtures, not observations or model output.
 
@@ -235,9 +235,9 @@ Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=sy
 - The API `/metrics` route does not expose log loss, Brier score, calibration error or evaluation dates.
 - Current model bundles record source, competition and season coverage; older or incomplete artifacts remain explicitly unavailable.
 - Expected goals are model estimates, not exact-score forecasts.
-- The scheduler is single-process and in-memory.
+- The scheduler is disabled unless `ENABLE_SCHEDULER=true`; enabled instances coordinate jobs through expiring database-backed owner leases.
 - Live feature reconstruction currently fails closed above 5,000 finished matches until a persisted temporal-state design is added.
-- Possession, defensive and injury snapshot tables do not yet enforce complete deduplication contracts.
+
 
 Use the project for learning, reproducible forecasting experiments and sports analytics. Do not treat its output as a guarantee, financial recommendation, safety-critical signal or substitute for independent judgment. Verify data provenance, model version, sample size and evaluation window before communicating any result.
 

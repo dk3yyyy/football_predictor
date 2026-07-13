@@ -163,24 +163,29 @@ def test_upcoming_accepts_exact_limit_boundaries_and_supported_league(
 @pytest.mark.parametrize(
     ("query", "field"),
     [
-        ({"model_name": "", "model_version": "1"}, "model_name"),
-        ({"model_name": "bad model!", "model_version": "1"}, "model_name"),
-        ({"model_name": "a" * 81, "model_version": "1"}, "model_name"),
-        ({"model_version": ""}, "model_version"),
-        ({"model_version": "bad version!"}, "model_version"),
-        ({"model_version": "a" * 21}, "model_version"),
-        ({"model_version": "1", "run_kind": "legacy"}, "run_kind"),
-        ({"model_version": "1", "limit": "10"}, "limit"),
+        ({"model_name": "", "model_version": "1", "artifact_id": "a"}, "model_name"),
+        ({"model_name": "bad model!", "model_version": "1", "artifact_id": "a"}, "model_name"),
+        ({"model_name": "a" * 81, "model_version": "1", "artifact_id": "a"}, "model_name"),
+        ({"model_version": "", "artifact_id": "a"}, "model_version"),
+        ({"model_version": "bad version!", "artifact_id": "a"}, "model_version"),
+        ({"model_version": "a" * 21, "artifact_id": "a"}, "model_version"),
+        ({"model_version": "1", "artifact_id": "a", "run_kind": "legacy"}, "run_kind"),
+        ({"model_version": "1", "artifact_id": "a", "limit": "10"}, "limit"),
     ],
 )
 def test_metrics_rejects_invalid_queries_before_database_work(
     tmp_path: Path, monkeypatch, query: dict[str, str], field: str
 ) -> None:
     database = _database(tmp_path)
-    calls: list[tuple[str, str, str]] = []
+    calls: list[tuple[str, str, str, str]] = []
 
-    def accuracy(model_name: str, model_version: str, run_kind: str = "live") -> dict:
-        calls.append((model_name, model_version, run_kind))
+    def accuracy(
+        model_name: str,
+        model_version: str,
+        artifact_id: str,
+        run_kind: str = "live",
+    ) -> dict:
+        calls.append((model_name, model_version, artifact_id, run_kind))
         return {}
 
     monkeypatch.setattr(database, "get_prediction_accuracy", accuracy)
@@ -197,10 +202,15 @@ def test_metrics_forwards_normalized_supported_mode(
     tmp_path: Path, monkeypatch, run_kind: str
 ) -> None:
     database = _database(tmp_path)
-    calls: list[tuple[str, str, str]] = []
+    calls: list[tuple[str, str, str, str]] = []
 
-    def accuracy(model_name: str, model_version: str, run_kind: str = "live") -> dict:
-        calls.append((model_name, model_version, run_kind))
+    def accuracy(
+        model_name: str,
+        model_version: str,
+        artifact_id: str,
+        run_kind: str = "live",
+    ) -> dict:
+        calls.append((model_name, model_version, artifact_id, run_kind))
         return {}
 
     monkeypatch.setattr(database, "get_prediction_accuracy", accuracy)
@@ -211,6 +221,7 @@ def test_metrics_forwards_normalized_supported_mode(
         params={
             "model_name": "compatible-model.1",
             "model_version": "2026.07",
+            "artifact_id": "artifact-2026.07",
             "run_kind": run_kind,
         },
     )
@@ -218,7 +229,11 @@ def test_metrics_forwards_normalized_supported_mode(
     assert response.status_code == 200
     assert response.json()["run_kind"] == run_kind
     assert response.json()["model_version"] == "2026.07"
-    expected_calls = [] if run_kind == "demo" else [("compatible-model.1", "2026.07", run_kind)]
+    expected_calls = (
+        []
+        if run_kind == "demo"
+        else [("compatible-model.1", "2026.07", "artifact-2026.07", run_kind)]
+    )
     assert calls == expected_calls
 
 

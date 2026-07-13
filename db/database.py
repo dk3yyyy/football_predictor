@@ -19,6 +19,7 @@ We use SQLAlchemy Core (not ORM) for lean, fast inserts.
 import json
 import logging
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -36,6 +37,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     func,
+    pool,
     text,
 )
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -55,6 +57,14 @@ LIVE_PREDICTION_CHRONOLOGY_SQL = """(
         AND julianday(created_at) < julianday(match_date)
     )
 )"""
+VALID_PREDICTION_PROBABILITIES_SQL = """(
+    pred_home_win IS NOT NULL AND pred_draw IS NOT NULL AND pred_away_win IS NOT NULL
+    AND pred_home_win = pred_home_win AND pred_draw = pred_draw AND pred_away_win = pred_away_win
+    AND pred_home_win BETWEEN 0.0 AND 1.0
+    AND pred_draw BETWEEN 0.0 AND 1.0
+    AND pred_away_win BETWEEN 0.0 AND 1.0
+    AND abs((pred_home_win + pred_draw + pred_away_win) - 1.0) <= 0.000001
+)"""
 VALID_MATCH_OUTCOMES = {"HOME_TEAM", "DRAW", "AWAY_TEAM"}
 
 
@@ -72,27 +82,22 @@ def _utc_timestamp(value: object) -> datetime:
     return parsed
 
 
-def _derive_correctness(record: dict) -> None:
-    actual_winner = record.get("actual_winner")
-    if actual_winner is None:
-        if record.get("correct") is not None:
-            raise ValueError("correct cannot be supplied without actual_winner")
-        record["correct"] = None
-        return
-    _validate_actual_winner(actual_winner)
-    probability_fields = ("pred_home_win", "pred_draw", "pred_away_win")
-    raw_probabilities = [record.get(field) for field in probability_fields]
-    if any(value is None for value in raw_probabilities):
-        record["correct"] = None
-        return
+def _validated_probabilities(record: dict) -> list[float]:
+    raw = [record.get(field) for field in ("pred_home_win", "pred_draw", "pred_away_win")]
+    if any(value is None for value in raw):
+        raise ValueError("prediction probabilities must all be present")
     try:
-        probabilities = [float(value) for value in raw_probabilities if value is not None]
+        probabilities = [float(value) for value in raw if value is not None]
     except (TypeError, ValueError):
-        record["correct"] = None
-        return
-    if not all(math.isfinite(value) for value in probabilities):
-        record["correct"] = None
-        return
+        raise ValueError("prediction probabilities must be finite numbers") from None
+    if not all(
+        math.isfinite(value) and 0.0 <= value <= 1.0 for value in probabilities
+    ) or not math.isclose(sum(probabilities), 1.0, rel_tol=0.0, abs_tol=1e-6):
+        raise ValueError("prediction probabilities must be finite, between 0 and 1, and sum to 1")
+    return probabilities
+
+
+def _correctness_for_probabilities(probabilities: list[float], actual_winner: str) -> bool | None:
     maximum = max(probabilities)
     winners = [
         outcome
@@ -101,7 +106,19 @@ def _derive_correctness(record: dict) -> None:
         )
         if probability == maximum
     ]
-    record["correct"] = len(winners) == 1 and actual_winner == winners[0]
+    return None if len(winners) != 1 else actual_winner == winners[0]
+
+
+def _derive_correctness(record: dict) -> None:
+    probabilities = _validated_probabilities(record)
+    actual_winner = record.get("actual_winner")
+    if actual_winner is None:
+        if record.get("correct") is not None:
+            raise ValueError("correct cannot be supplied without actual_winner")
+        record["correct"] = None
+        return
+    _validate_actual_winner(actual_winner)
+    record["correct"] = _correctness_for_probabilities(probabilities, actual_winner)
 
 
 metadata = MetaData()
@@ -113,7 +130,7 @@ matches = Table(
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("match_id", Integer, nullable=False),
-    Column("source", String(50)),
+    Column("source", String(50), nullable=False),
     Column("competition_id", Integer),
     Column("competition_name", String(100)),
     Column("season", Integer),
@@ -133,6 +150,7 @@ matches = Table(
     Column("referee", String(100)),
     Column("scraped_at", String(30)),
     UniqueConstraint("match_id", "source", name="uq_match_source"),
+    CheckConstraint("length(trim(source)) > 0", name="ck_matches_source_nonblank"),
 )
 
 match_details = Table(
@@ -189,10 +207,10 @@ xg_stats = Table(
     "xg_stats",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("source", String(50)),
-    Column("league_key", String(50)),
-    Column("season", Integer),
-    Column("team_name", String(100)),
+    Column("source", String(50), nullable=False),
+    Column("league_key", String(50), nullable=False),
+    Column("season", Integer, nullable=False),
+    Column("team_name", String(100), nullable=False),
     Column("xg", Float),
     Column("npxg", Float),
     Column("xg_per_shot", Float),
@@ -204,24 +222,31 @@ xg_stats = Table(
     Column("goals_ag", Integer),
     Column("shots_ag", Integer),
     Column("xg_diff", Float),
-    Column("scraped_at", String(30)),
-    UniqueConstraint("league_key", "season", "team_name", "scraped_at", name="uq_xg_snapshot"),
+    Column("scraped_at", String(30), nullable=False),
+    UniqueConstraint(
+        "source", "league_key", "season", "team_name", "scraped_at", name="uq_xg_snapshot"
+    ),
+    CheckConstraint(
+        "length(trim(source)) > 0 AND length(trim(league_key)) > 0 "
+        "AND length(trim(team_name)) > 0 AND length(trim(scraped_at)) > 0",
+        name="ck_xg_source_nonblank",
+    ),
 )
 
 possession_stats = Table(
     "possession_stats",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("source", String(50)),
-    Column("league_key", String(50)),
-    Column("season", Integer),
-    Column("team_name", String(100)),
+    Column("source", String(50), nullable=False),
+    Column("league_key", String(50), nullable=False),
+    Column("season", Integer, nullable=False),
+    Column("team_name", String(100), nullable=False),
     Column("possession_pct", Float),
     Column("progressive_passes", Integer),
     Column("progressive_carries", Integer),
     Column("touches_att_third", Integer),
     Column("carries_into_box", Integer),
-    Column("scraped_at", String(30)),
+    Column("scraped_at", String(30), nullable=False),
     UniqueConstraint(
         "source",
         "league_key",
@@ -230,16 +255,21 @@ possession_stats = Table(
         "scraped_at",
         name="uq_possession_snapshot",
     ),
+    CheckConstraint(
+        "length(trim(source)) > 0 AND length(trim(league_key)) > 0 "
+        "AND length(trim(team_name)) > 0 AND length(trim(scraped_at)) > 0",
+        name="ck_possession_source_nonblank",
+    ),
 )
 
 defensive_stats = Table(
     "defensive_stats",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("source", String(50)),
-    Column("league_key", String(50)),
-    Column("season", Integer),
-    Column("team_name", String(100)),
+    Column("source", String(50), nullable=False),
+    Column("league_key", String(50), nullable=False),
+    Column("season", Integer, nullable=False),
+    Column("team_name", String(100), nullable=False),
     Column("tackles", Integer),
     Column("tackles_won", Integer),
     Column("interceptions", Integer),
@@ -248,7 +278,7 @@ defensive_stats = Table(
     Column("errors", Integer),
     Column("pressures", Integer),
     Column("pressure_regains", Integer),
-    Column("scraped_at", String(30)),
+    Column("scraped_at", String(30), nullable=False),
     UniqueConstraint(
         "source",
         "league_key",
@@ -257,20 +287,25 @@ defensive_stats = Table(
         "scraped_at",
         name="uq_defensive_snapshot",
     ),
+    CheckConstraint(
+        "length(trim(source)) > 0 AND length(trim(league_key)) > 0 "
+        "AND length(trim(team_name)) > 0 AND length(trim(scraped_at)) > 0",
+        name="ck_defensive_source_nonblank",
+    ),
 )
 
 injury_reports = Table(
     "injury_reports",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("team_name", String(100)),
-    Column("player_name", String(100)),
+    Column("team_name", String(100), nullable=False),
+    Column("player_name", String(100), nullable=False),
     Column("player_id", Integer),
-    Column("status", String(30)),  # injured / suspended / doubt
+    Column("status", String(30), nullable=False),  # injured / suspended / doubt
     Column("reason", Text),
     Column("expected_return", String(100)),
-    Column("source", String(50)),
-    Column("scraped_at", String(30)),
+    Column("source", String(50), nullable=False),
+    Column("scraped_at", String(30), nullable=False),
     Index("ix_injury_team_date", "team_name", "scraped_at"),
     UniqueConstraint(
         "source",
@@ -280,17 +315,23 @@ injury_reports = Table(
         "scraped_at",
         name="uq_injury_snapshot",
     ),
+    CheckConstraint(
+        "length(trim(source)) > 0 AND length(trim(team_name)) > 0 "
+        "AND length(trim(player_name)) > 0 AND length(trim(status)) > 0 "
+        "AND length(trim(scraped_at)) > 0",
+        name="ck_injury_source_nonblank",
+    ),
 )
 
 odds_table = Table(
     "odds",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("source", String(50)),
-    Column("league_key", String(50)),
-    Column("home_team", String(100)),
-    Column("away_team", String(100)),
-    Column("match_date", String(30)),
+    Column("source", String(50), nullable=False),
+    Column("league_key", String(50), nullable=False),
+    Column("home_team", String(100), nullable=False),
+    Column("away_team", String(100), nullable=False),
+    Column("match_date", String(30), nullable=False),
     Column("odds_home", Float),
     Column("odds_draw", Float),
     Column("odds_away", Float),
@@ -298,7 +339,7 @@ odds_table = Table(
     Column("prob_draw", Float),
     Column("prob_away", Float),
     Column("market_overround", Float),
-    Column("scraped_at", String(30)),
+    Column("scraped_at", String(30), nullable=False),
     Index("ix_odds_teams_date", "home_team", "away_team", "match_date"),
     UniqueConstraint(
         "source",
@@ -309,6 +350,12 @@ odds_table = Table(
         "scraped_at",
         name="uq_odds_snapshot",
     ),
+    CheckConstraint(
+        "length(trim(source)) > 0 AND length(trim(league_key)) > 0 "
+        "AND length(trim(home_team)) > 0 AND length(trim(away_team)) > 0 "
+        "AND length(trim(match_date)) > 0 AND length(trim(scraped_at)) > 0",
+        name="ck_odds_source_nonblank",
+    ),
 )
 
 predictions_log = Table(
@@ -316,6 +363,7 @@ predictions_log = Table(
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("match_id", Integer, nullable=False),
+    Column("source", String(50), nullable=False),
     Column("home_team", String(100)),
     Column("away_team", String(100)),
     Column("match_date", String(30)),
@@ -350,10 +398,17 @@ predictions_log = Table(
         "AND datetime(feature_data_cutoff) IS NOT NULL "
         "AND (substr(feature_data_cutoff, -1) = 'Z' "
         "OR substr(feature_data_cutoff, -6) = '+00:00') "
+        "AND julianday(feature_data_cutoff) <= julianday(created_at) "
         "AND julianday(feature_data_cutoff) < julianday(match_date))",
         name="ck_live_feature_data_cutoff",
     ),
+    CheckConstraint(
+        f"run_kind = 'legacy' OR {VALID_PREDICTION_PROBABILITIES_SQL}",
+        name="ck_prediction_probabilities",
+    ),
+    CheckConstraint("length(trim(source)) > 0", name="ck_prediction_source_nonblank"),
     UniqueConstraint(
+        "source",
         "match_id",
         "model_name",
         "model_version",
@@ -361,6 +416,15 @@ predictions_log = Table(
         "artifact_id",
         name="uq_prediction_identity",
     ),
+)
+
+job_leases = Table(
+    "job_leases",
+    metadata,
+    Column("job_name", String(100), primary_key=True),
+    Column("owner_id", String(100), nullable=False),
+    Column("expires_at", Integer, nullable=False),
+    CheckConstraint("length(trim(owner_id)) > 0", name="ck_job_lease_owner_nonblank"),
 )
 
 
@@ -371,13 +435,25 @@ class Database:
     """Thin wrapper around SQLAlchemy engine for upsert/insert operations."""
 
     def __init__(self, url: str = DATABASE_URL):
-        self.engine = create_engine(url, echo=False, future=True)
+        connect_args = {"timeout": 30} if url.startswith("sqlite") else {}
+        pool_class = pool.NullPool if url.startswith("sqlite") else None
+        self.engine = create_engine(
+            url,
+            echo=False,
+            future=True,
+            connect_args=connect_args,
+            poolclass=pool_class,
+        )
 
     # ── Generic upsert ────────────────────────────────────────────────────────
 
     def upsert_matches(self, records: list[dict]) -> int:
         """Insert or update matches (keyed on match_id + source)."""
-        return self._upsert(matches, records, conflict_cols=["match_id", "source"])
+        return self._upsert(
+            matches,
+            self._normalize_identity(records, ["match_id", "source"]),
+            conflict_cols=["match_id", "source"],
+        )
 
     def upsert_standings(self, records: list[dict]) -> int:
         return self._upsert(
@@ -400,35 +476,47 @@ class Database:
     def insert_xg_stats(self, records: list[dict]) -> int:
         return self._upsert(
             xg_stats,
-            records,
-            conflict_cols=["league_key", "season", "team_name", "scraped_at"],
+            self._normalize_identity(
+                records, ["source", "league_key", "season", "team_name", "scraped_at"]
+            ),
+            conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
         )
 
     def insert_possession_stats(self, records: list[dict]) -> int:
         return self._upsert(
             possession_stats,
-            records,
+            self._normalize_identity(
+                records, ["source", "league_key", "season", "team_name", "scraped_at"]
+            ),
             conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
         )
 
     def insert_defensive_stats(self, records: list[dict]) -> int:
         return self._upsert(
             defensive_stats,
-            records,
+            self._normalize_identity(
+                records, ["source", "league_key", "season", "team_name", "scraped_at"]
+            ),
             conflict_cols=["source", "league_key", "season", "team_name", "scraped_at"],
         )
 
     def insert_injuries(self, records: list[dict]) -> int:
         return self._upsert(
             injury_reports,
-            records,
+            self._normalize_identity(
+                records, ["source", "team_name", "player_name", "status", "scraped_at"]
+            ),
             conflict_cols=["source", "team_name", "player_name", "status", "scraped_at"],
         )
 
     def insert_squad_stats(self, stats: dict[str, list[dict]]) -> int:
         """Atomically persist one xG/possession/defense scrape snapshot."""
         groups = (
-            (xg_stats, stats.get("xg", []), ["league_key", "season", "team_name", "scraped_at"]),
+            (
+                xg_stats,
+                stats.get("xg", []),
+                ["source", "league_key", "season", "team_name", "scraped_at"],
+            ),
             (
                 possession_stats,
                 stats.get("possession", []),
@@ -443,13 +531,25 @@ class Database:
         written = 0
         with self.engine.begin() as conn:
             for table, records, conflict_cols in groups:
-                written += self._upsert_connection(conn, table, records, conflict_cols)
+                written += self._upsert_connection(
+                    conn, table, self._normalize_identity(records, conflict_cols), conflict_cols
+                )
         return written
 
     def insert_odds(self, records: list[dict]) -> int:
         return self._upsert(
             odds_table,
-            records,
+            self._normalize_identity(
+                records,
+                [
+                    "source",
+                    "league_key",
+                    "home_team",
+                    "away_team",
+                    "match_date",
+                    "scraped_at",
+                ],
+            ),
             conflict_cols=[
                 "source",
                 "league_key",
@@ -464,6 +564,7 @@ class Database:
         record = {**record}
         required = (
             "match_id",
+            "source",
             "model_name",
             "model_version",
             "run_kind",
@@ -473,7 +574,7 @@ class Database:
         missing = [field for field in required if record.get(field) in (None, "")]
         if missing:
             raise ValueError(f"prediction identity is missing required fields: {missing}")
-        string_identity_fields = ("model_name", "model_version", "run_id", "artifact_id")
+        string_identity_fields = ("source", "model_name", "model_version", "run_id", "artifact_id")
         invalid = [
             field
             for field in string_identity_fields
@@ -481,6 +582,7 @@ class Database:
         ]
         if invalid:
             raise ValueError(f"prediction identity fields must be non-blank strings: {invalid}")
+        record["source"] = record["source"].strip()
         if not isinstance(record["run_kind"], str) or record["run_kind"] not in {
             "live",
             "backtest",
@@ -513,6 +615,10 @@ class Database:
                 raise ValueError(
                     "live prediction feature_data_cutoff must be a valid UTC timestamp before kickoff"
                 )
+            if feature_data_cutoff > created_at:
+                raise ValueError(
+                    "live prediction feature_data_cutoff must be no later than created_at"
+                )
         _derive_correctness(record)
         if isinstance(record.get("features_json"), dict):
             record["features_json"] = json.dumps(record["features_json"])
@@ -528,6 +634,7 @@ class Database:
             return []
         clean_records = [self._prepare_prediction(record) for record in records]
         identity_fields = (
+            "source",
             "match_id",
             "model_name",
             "model_version",
@@ -542,7 +649,7 @@ class Database:
                     text(
                         """
                         SELECT feature_data_cutoff FROM predictions_log
-                        WHERE match_id = :match_id AND model_name = :model_name
+                        WHERE source = :source AND match_id = :match_id AND model_name = :model_name
                           AND model_version = :model_version AND run_kind = :run_kind
                           AND artifact_id = :artifact_id
                         """
@@ -577,7 +684,7 @@ class Database:
                     text(
                         """
                         SELECT id FROM predictions_log
-                        WHERE match_id = :match_id
+                        WHERE source = :source AND match_id = :match_id
                           AND model_name = :model_name
                           AND model_version = :model_version
                           AND run_kind = :run_kind
@@ -603,37 +710,98 @@ class Database:
             if not pred:
                 return
 
-            correct = (
-                (actual_winner == "HOME_TEAM" and pred[0] > pred[1] and pred[0] > pred[2])
-                or (actual_winner == "DRAW" and pred[1] > pred[0] and pred[1] > pred[2])
-                or (actual_winner == "AWAY_TEAM" and pred[2] > pred[0] and pred[2] > pred[1])
+            correct = _correctness_for_probabilities(
+                [float(pred[0]), float(pred[1]), float(pred[2])], actual_winner
             )
             conn.execute(
                 text("UPDATE predictions_log SET actual_winner=:w, correct=:c WHERE id=:id"),
                 {"w": actual_winner, "c": correct, "id": prediction_id},
             )
 
-    def update_predictions_for_match(self, match_id: int, actual_winner: str):
+    def update_predictions_for_match(self, source: str, match_id: int, actual_winner: str) -> None:
         """Batch update all predictions for a match with the actual result."""
         _validate_actual_winner(actual_winner)
+        source = self._normalize_source(source)
         with self.engine.begin() as conn:
-            rows = conn.execute(
-                text(
-                    "SELECT id, pred_home_win, pred_draw, pred_away_win FROM predictions_log WHERE match_id = :mid AND actual_winner IS NULL"
-                ),
-                {"mid": match_id},
-            ).fetchall()
+            self._reconcile_result_connection(conn, source, match_id, actual_winner)
 
-            for row_id, ph, pd, pa in rows:
-                correct = (
-                    (actual_winner == "HOME_TEAM" and ph > pd and ph > pa)
-                    or (actual_winner == "DRAW" and pd > ph and pd > pa)
-                    or (actual_winner == "AWAY_TEAM" and pa > ph and pa > pd)
-                )
-                conn.execute(
-                    text("UPDATE predictions_log SET actual_winner=:w, correct=:c WHERE id=:id"),
-                    {"w": actual_winner, "c": correct, "id": row_id},
-                )
+    def _reconcile_result_connection(
+        self, conn, source: str, match_id: int, actual_winner: str
+    ) -> None:
+        rows = conn.execute(
+            text(
+                "SELECT id, pred_home_win, pred_draw, pred_away_win FROM predictions_log "
+                "WHERE source = :source AND match_id = :mid AND actual_winner IS NULL"
+            ),
+            {"source": source, "mid": match_id},
+        ).fetchall()
+        for row_id, ph, pd, pa in rows:
+            correct = _correctness_for_probabilities(
+                [float(ph), float(pd), float(pa)], actual_winner
+            )
+            conn.execute(
+                text("UPDATE predictions_log SET actual_winner=:w, correct=:c WHERE id=:id"),
+                {"w": actual_winner, "c": correct, "id": row_id},
+            )
+
+    def persist_results_and_reconcile(self, records: list[dict]) -> int:
+        """Atomically persist provider-scoped results and evaluate matching forecasts."""
+        clean = self._normalize_identity(records, ["match_id", "source"])
+        for record in clean:
+            winner = record.get("winner")
+            if winner is not None:
+                _validate_actual_winner(winner)
+        with self.engine.begin() as conn:
+            written = self._upsert_connection(conn, matches, clean, ["match_id", "source"])
+            for record in clean:
+                winner = record.get("winner")
+                if winner is not None:
+                    self._reconcile_result_connection(
+                        conn, record["source"], record["match_id"], winner
+                    )
+        return written
+
+    def acquire_job_lease(
+        self,
+        job_name: str,
+        owner_id: str,
+        *,
+        ttl_seconds: int,
+        now_epoch: int | None = None,
+    ) -> bool:
+        """Acquire or renew an expiring database lease without stealing a live owner."""
+        if not job_name.strip() or not owner_id.strip() or ttl_seconds < 1:
+            raise ValueError("job lease requires non-blank identity and a positive TTL")
+        now = int(time.time()) if now_epoch is None else now_epoch
+        expires = now + ttl_seconds
+        with self.engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    INSERT INTO job_leases (job_name, owner_id, expires_at)
+                    VALUES (:job_name, :owner_id, :expires_at)
+                    ON CONFLICT(job_name) DO UPDATE SET
+                        owner_id = excluded.owner_id,
+                        expires_at = excluded.expires_at
+                    WHERE job_leases.expires_at < :now OR job_leases.owner_id = :owner_id
+                    """
+                ),
+                {
+                    "job_name": job_name,
+                    "owner_id": owner_id,
+                    "expires_at": expires,
+                    "now": now,
+                },
+            )
+        return result.rowcount == 1
+
+    def release_job_lease(self, job_name: str, owner_id: str) -> bool:
+        with self.engine.begin() as conn:
+            result = conn.execute(
+                text("DELETE FROM job_leases WHERE job_name=:job_name AND owner_id=:owner_id"),
+                {"job_name": job_name, "owner_id": owner_id},
+            )
+        return result.rowcount == 1
 
     # ── Query helpers ─────────────────────────────────────────────────────────
 
@@ -695,9 +863,9 @@ class Database:
         return [dict(r._mapping) for r in rows]
 
     def get_prediction_accuracy(
-        self, model_name: str, model_version: str, run_kind: str = "live"
+        self, model_name: str, model_version: str, artifact_id: str, run_kind: str = "live"
     ) -> dict:
-        """Rolling accuracy stats for one explicit model version and run kind."""
+        """Rolling accuracy stats for one immutable artifact and run kind."""
         with self.engine.connect() as conn:
             row = conn.execute(
                 text(f"""
@@ -708,17 +876,54 @@ class Database:
                 FROM predictions_log
                 WHERE model_name = :m
                   AND model_version = :model_version
+                  AND artifact_id = :artifact_id
                   AND run_kind = :run_kind
                   AND {LIVE_PREDICTION_CHRONOLOGY_SQL}
                   AND actual_winner IN ('HOME_TEAM', 'DRAW', 'AWAY_TEAM')
                   AND actual_winner IS NOT NULL
                   AND correct IS NOT NULL
             """),
-                {"m": model_name, "model_version": model_version, "run_kind": run_kind},
+                {
+                    "m": model_name,
+                    "model_version": model_version,
+                    "artifact_id": artifact_id,
+                    "run_kind": run_kind,
+                },
             ).fetchone()
         return dict(row._mapping) if row else {}
 
     # ── Internal helpers ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def _normalize_source(value: object) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("source must be a non-blank string")
+        return value.strip()
+
+    @classmethod
+    def _normalize_sources(cls, records: list[dict]) -> list[dict]:
+        return cls._normalize_identity(records, ["source"])
+
+    @classmethod
+    def _normalize_identity(cls, records: list[dict], fields: list[str]) -> list[dict]:
+        numeric_fields = {"match_id", "season"}
+        clean_records: list[dict] = []
+        for record in records:
+            clean = {**record}
+            invalid: list[str] = []
+            for field in fields:
+                value = clean.get(field)
+                if field in numeric_fields:
+                    if value is None or isinstance(value, bool) or not isinstance(value, int):
+                        invalid.append(field)
+                elif not isinstance(value, str) or not value.strip():
+                    invalid.append(field)
+                else:
+                    clean[field] = value.strip()
+            if invalid:
+                raise ValueError(f"identity fields are missing or invalid: {invalid}")
+            clean_records.append(clean)
+        return clean_records
 
     def _upsert(self, table: Table, records: list[dict], conflict_cols: list[str]) -> int:
         if not records:

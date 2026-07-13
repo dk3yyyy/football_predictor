@@ -1,11 +1,12 @@
 import json
 import logging
 from inspect import Parameter, signature
+from typing import Any
 
 from config.settings import MAX_PREDICTION_BATCH_SIZE
 from db.database import Database
 from features.pipeline import FeaturePipeline
-from models.train import MODEL_BUNDLE_PATH, ModelBundle, load_model_bundle
+from models.train import MODEL_BUNDLE_PATH, load_model_bundle
 
 logger = logging.getLogger(__name__)
 
@@ -13,8 +14,8 @@ logger = logging.getLogger(__name__)
 def get_predictions(
     *,
     database: Database | None = None,
-    bundle: ModelBundle | None = None,
-    pipeline: FeaturePipeline | None = None,
+    bundle: Any | None = None,
+    pipeline: Any | None = None,
     persist: bool = True,
     max_matches: int = MAX_PREDICTION_BATCH_SIZE,
 ) -> list[dict]:
@@ -70,6 +71,7 @@ def get_predictions(
         feature_snapshot["artifact_build_id"] = metadata["build_id"]
         record = {
             "match_id": row["match_id"],
+            "source": row["source"],
             "home_team": row["home_team_name"],
             "away_team": row["away_team_name"],
             "match_date": row["utc_date"].isoformat(),

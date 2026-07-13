@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, pool, text
 from streamlit.testing.v1 import AppTest
 
 from dashboard.helpers import (
@@ -28,7 +28,7 @@ from dashboard.helpers import (
 
 
 def _engine(path: Path):
-    engine = create_engine(f"sqlite:///{path}", future=True)
+    engine = create_engine(f"sqlite:///{path}", future=True, poolclass=pool.NullPool)
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -36,6 +36,7 @@ def _engine(path: Path):
                 CREATE TABLE predictions_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     match_id INTEGER NOT NULL,
+                    source TEXT NOT NULL,
                     home_team TEXT,
                     away_team TEXT,
                     match_date TEXT,
@@ -63,6 +64,7 @@ def _engine(path: Path):
 def _insert(engine, **overrides: object) -> None:
     row = {
         "match_id": 1,
+        "source": "fixture",
         "home_team": "Northbridge",
         "away_team": "Riverside",
         "match_date": "2026-08-01T15:00:00+00:00",
@@ -87,12 +89,12 @@ def _insert(engine, **overrides: object) -> None:
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, home_team, away_team, match_date, league_key,
+                    match_id, source, home_team, away_team, match_date, league_key,
                     model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win,
                     pred_home_goals, pred_away_goals, actual_winner, correct, created_at
                 ) VALUES (
-                    :match_id, :home_team, :away_team, :match_date, :league_key,
+                    :match_id, :source, :home_team, :away_team, :match_date, :league_key,
                     :model_name, :model_version, :run_kind, :run_id, :artifact_id,
                     :pred_home_win, :pred_draw, :pred_away_win,
                     :pred_home_goals, :pred_away_goals, :actual_winner, :correct, :created_at
@@ -165,6 +167,20 @@ def test_prediction_query_uses_row_id_to_select_duplicate_when_timestamps_match(
     assert len(rows) == 1
     assert rows.iloc[0]["run_id"] == "later-id"
     assert rows.iloc[0]["pred_home_win"] == pytest.approx(0.61)
+
+
+def test_prediction_query_keeps_same_numeric_match_from_distinct_providers(tmp_path: Path) -> None:
+    engine = _engine(tmp_path / "provider-scope.db")
+    _insert(engine, source="provider-a", home_team="A")
+    _insert(engine, source="provider-b", home_team="B")
+
+    rows = load_prediction_rows(
+        engine,
+        PredictionScope("live", "temporal-stacked-xgboost", "3.0.0", "artifact-1"),
+        evaluated=False,
+    )
+
+    assert set(rows["source"]) == {"provider-a", "provider-b"}
 
 
 def test_metrics_share_scope_contract_and_exclude_demo_and_backtest(tmp_path: Path) -> None:

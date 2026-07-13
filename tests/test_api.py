@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -53,7 +54,7 @@ def test_health_is_liveness_and_readiness_checks_schema(tmp_path: Path) -> None:
 
 def test_readiness_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> None:
     database_path = tmp_path / "false-head-api.db"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
         connection.execute("INSERT INTO alembic_version VALUES (?)", (HEAD_REVISION,))
 
@@ -66,11 +67,11 @@ def test_readiness_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> N
 def test_readiness_rejects_same_name_constraint_definition_drift(tmp_path: Path) -> None:
     database_path = tmp_path / "same-name-drift-api.db"
     migrate_database(f"sqlite:///{database_path}")
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='predictions_log'"
         ).fetchone()[0]
-        expected = "UNIQUE (match_id, model_name, model_version, run_kind, artifact_id)"
+        expected = "UNIQUE (source, match_id, model_name, model_version, run_kind, artifact_id)"
         assert expected in schema
         connection.execute("PRAGMA writable_schema = ON")
         connection.execute(
@@ -181,6 +182,25 @@ def test_generation_rejects_overlap(tmp_path: Path) -> None:
         app.state.generation_lock.release()
 
     assert response.status_code == 409
+
+
+def test_generation_rejects_lease_held_by_another_app_instance(tmp_path: Path) -> None:
+    database = _database(tmp_path)
+    app = create_app(
+        database=database,
+        prediction_generator=lambda **_kwargs: [],
+        mutation_enabled=True,
+        mutation_api_key="secret",  # pragma: allowlist secret - test-only value
+        cors_origins=[],
+    )
+    assert database.acquire_job_lease("prediction-generation", "other-process", ttl_seconds=60)
+
+    response = TestClient(app).post(
+        "/predictions/generate", headers={"Authorization": "Bearer secret"}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Prediction generation is already running."}
 
 
 def test_generation_returns_generic_error_and_logs_exception(tmp_path: Path, caplog) -> None:
@@ -311,6 +331,7 @@ def test_cors_normalizes_configured_origins_and_rejects_disguised_wildcard(
 def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Path) -> None:
     db = _database(tmp_path)
     base = {
+        "source": "fixture",
         "home_team": "A",
         "away_team": "B",
         "match_date": "2099-01-01T00:00:00+00:00",
@@ -344,6 +365,7 @@ def test_upcoming_queries_are_bounded_validated_and_live_by_default(tmp_path: Pa
 def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
     db = _database(tmp_path)
     base = {
+        "source": "fixture",
         "home_team": "A",
         "away_team": "B",
         "match_date": "2026-01-01T00:00:00+00:00",
@@ -372,7 +394,10 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
     )
 
     client = _client(db)
-    response = client.get("/metrics", params={"model_name": "model", "model_version": "1"})
+    response = client.get(
+        "/metrics",
+        params={"model_name": "model", "model_version": "1", "artifact_id": "artifact-1"},
+    )
 
     assert response.json()["total_evaluations"] == 1
     assert response.json()["accuracy_pct"] == 100.0
@@ -380,13 +405,20 @@ def test_metrics_do_not_mix_backtest_into_live_results(tmp_path: Path) -> None:
     assert client.get("/metrics", params={"model_name": "model"}).status_code == 422
     assert (
         client.get(
-            "/metrics", params={"model_name": "bad model!", "model_version": "1"}
+            "/metrics",
+            params={"model_name": "bad model!", "model_version": "1", "artifact_id": "artifact-1"},
         ).status_code
         == 422
     )
     assert (
         client.get(
-            "/metrics", params={"model_name": "model", "model_version": "1", "limit": 10}
+            "/metrics",
+            params={
+                "model_name": "model",
+                "model_version": "1",
+                "artifact_id": "artifact-1",
+                "limit": 10,
+            },
         ).status_code
         == 422
     )
@@ -400,10 +432,11 @@ def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
-                    pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
+                    match_id, source, match_date, model_name, model_version, run_kind, run_id,
+                    artifact_id, pred_home_win, pred_draw, pred_away_win,
+                    actual_winner, correct, created_at
                 ) VALUES (
-                    99, '2026-01-01T15:00:00+00:00', 'model', '1', 'live',
+                    99, 'fixture', '2026-01-01T15:00:00+00:00', 'model', '1', 'live',
                     'post-kickoff', 'post-kickoff', 0.6, 0.2, 0.2, 'HOME_TEAM', 1,
                     '2026-01-01T15:00:00+00:00'
                 )
@@ -412,7 +445,10 @@ def test_api_metrics_exclude_historical_post_kickoff_live_rows(tmp_path: Path) -
         )
         connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
-    response = _client(db).get("/metrics", params={"model_name": "model", "model_version": "1"})
+    response = _client(db).get(
+        "/metrics",
+        params={"model_name": "model", "model_version": "1", "artifact_id": "artifact-1"},
+    )
 
     assert response.status_code == 200
     assert response.json()["message"] == "No evaluated predictions yet."
@@ -426,10 +462,10 @@ def test_api_upcoming_excludes_historical_invalid_live_rows(tmp_path: Path) -> N
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
+                    match_id, source, match_date, model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win, created_at
                 ) VALUES (
-                    100, '2099-01-01T15:00:00+00:00', 'model', '1', 'live',
+                    100, 'fixture', '2099-01-01T15:00:00+00:00', 'model', '1', 'live',
                     'invalid-created-at', 'invalid-created-at', 0.6, 0.2, 0.2, 'not-a-date'
                 )
                 """

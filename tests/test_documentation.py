@@ -96,6 +96,7 @@ def test_migration_runtime_assets_are_included_in_built_packages() -> None:
     assert migration_package.joinpath("versions", "0001_harden_schema.py").is_file()
     assert migration_package.joinpath("versions", "0002_artifact_identity.py").is_file()
     assert migration_package.joinpath("versions", "0003_persistence_invariants.py").is_file()
+    assert migration_package.joinpath("versions", "0004_backend_safety.py").is_file()
 
 
 def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:
@@ -137,7 +138,22 @@ def test_canonical_type_gate_includes_dashboard() -> None:
     makefile = (ROOT / "Makefile").read_text()
 
     type_recipe = makefile.split("type:\n", 1)[1].split("\n\n", 1)[0]
-    assert "dashboard" in type_recipe
+    assert "$(TRACKED_PYTHON)" in type_recipe
+
+
+def test_ci_actions_are_pinned_to_full_commits() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+    action_refs = re.findall(r"uses:\s+([^\s]+)", workflow)
+    assert action_refs
+    assert all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref) for ref in action_refs)
+
+
+def test_migration_backup_documentation_tracks_dynamic_head_revision() -> None:
+    from db.migrations import HEAD_REVISION
+
+    readme = (ROOT / "README.md").read_text()
+    assert f"*.pre-{HEAD_REVISION}.bak" in readme
 
 
 def test_canonical_coverage_and_quality_gates_cover_central_tracked_surfaces() -> None:

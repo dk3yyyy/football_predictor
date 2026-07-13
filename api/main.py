@@ -104,6 +104,7 @@ def create_app(
         os.getenv("MUTATION_API_KEY") if mutation_api_key is None else mutation_api_key
     )
     app.state.generation_lock = threading.Lock()
+    app.state.generation_lease_owner = f"api-{uuid4()}"
 
     allowed_origins = _normalize_cors_origins(
         _cors_origins_from_env() if cors_origins is None else cors_origins
@@ -228,7 +229,17 @@ def create_app(
 
         if not app.state.generation_lock.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Prediction generation is already running.")
+        lease_acquired = False
         try:
+            lease_acquired = app.state.database.acquire_job_lease(
+                "prediction-generation",
+                app.state.generation_lease_owner,
+                ttl_seconds=1800,
+            )
+            if not lease_acquired:
+                raise HTTPException(
+                    status_code=409, detail="Prediction generation is already running."
+                )
             predictions = app.state.prediction_generator(
                 persist=not parameters.preview,
                 max_matches=parameters.max_matches,
@@ -237,6 +248,8 @@ def create_app(
                 "status": "preview" if parameters.preview else "success",
                 "generated_count": len(predictions),
             }
+        except HTTPException:
+            raise
         except Exception as exc:
             _log_exception_safely(
                 "Prediction generation failed",
@@ -246,6 +259,10 @@ def create_app(
             )
             raise HTTPException(status_code=500, detail="Prediction generation failed.") from None
         finally:
+            if lease_acquired:
+                app.state.database.release_job_lease(
+                    "prediction-generation", app.state.generation_lease_owner
+                )
             app.state.generation_lock.release()
 
     @app.get("/metrics")
@@ -256,6 +273,7 @@ def create_app(
             return {
                 "model_name": parameters.model_name,
                 "model_version": parameters.model_version,
+                "artifact_id": parameters.artifact_id,
                 "run_kind": parameters.run_kind,
                 "message": "Synthetic demo rows are not performance evidence.",
                 **demo_notice(),
@@ -263,12 +281,14 @@ def create_app(
         accuracy = app.state.database.get_prediction_accuracy(
             parameters.model_name,
             parameters.model_version,
+            parameters.artifact_id,
             run_kind=parameters.run_kind,
         )
         if not accuracy or not accuracy.get("total"):
             payload: dict[str, object] = {
                 "model_name": parameters.model_name,
                 "model_version": parameters.model_version,
+                "artifact_id": parameters.artifact_id,
                 "run_kind": parameters.run_kind,
                 "message": "No evaluated predictions yet.",
             }
@@ -276,6 +296,7 @@ def create_app(
             payload = {
                 "model_name": parameters.model_name,
                 "model_version": parameters.model_version,
+                "artifact_id": parameters.artifact_id,
                 "run_kind": parameters.run_kind,
                 "total_evaluations": accuracy["total"],
                 "correct_predictions": accuracy["correct"],

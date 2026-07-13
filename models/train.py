@@ -52,6 +52,8 @@ REQUIRED_PROVENANCE_FIELDS = frozenset(
         "estimator_parameters",
         "data_coverage",
         "frozen_manifest_hash",
+        "runtime",
+        "fitted_components",
         "seed",
     }
 )
@@ -68,6 +70,8 @@ BUILD_MANIFEST_FIELDS = (
     "estimator_parameters",
     "data_coverage",
     "frozen_manifest_hash",
+    "runtime",
+    "fitted_components",
     "seed",
 )
 
@@ -492,7 +496,9 @@ def compute_classification_metrics(
     if not np.isfinite(probabilities).all() or not np.allclose(row_sums, 1.0):
         raise ValueError("probabilities must be finite and sum to one")
     probabilities = probabilities / row_sums[:, np.newaxis]
-    prediction = probabilities.argmax(axis=1)
+    maxima = probabilities.max(axis=1, keepdims=True)
+    unique_prediction = np.sum(probabilities == maxima, axis=1) == 1
+    prediction = probabilities[unique_prediction].argmax(axis=1)
     class_counts = np.bincount(train, minlength=len(LABEL_ORDER))
     majority_class = int(class_counts.argmax())
     priors = class_counts / class_counts.sum()
@@ -501,7 +507,13 @@ def compute_classification_metrics(
     return {
         "sample_count": len(truth),
         "class_support": np.bincount(truth, minlength=len(LABEL_ORDER)).tolist(),
-        "accuracy": float(accuracy_score(truth, prediction)),
+        "accuracy": (
+            float(accuracy_score(truth[unique_prediction], prediction))
+            if unique_prediction.any()
+            else None
+        ),
+        "accuracy_sample_count": int(unique_prediction.sum()),
+        "abstention_count": int((~unique_prediction).sum()),
         "log_loss": float(log_loss(truth, probabilities, labels=LABEL_ORDER)),
         "multiclass_brier": _multiclass_brier(truth, probabilities),
         "calibration": {
@@ -627,6 +639,48 @@ def _provenance_build_id(metadata: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def _runtime_provenance() -> dict[str, str]:
+    return {
+        "joblib": version("joblib"),
+        "numpy": version("numpy"),
+        "pandas": version("pandas"),
+        "python": platform.python_version(),
+        "scikit_learn": version("scikit-learn"),
+        "xgboost": version("xgboost"),
+    }
+
+
+def _qualified_component_name(component: object) -> str:
+    component_type = type(component)
+    return f"{component_type.__module__}.{component_type.__qualname__}"
+
+
+def _fitted_component_provenance(
+    outcome_model: object,
+    outcome_base_model: object,
+    home_goal_model: object,
+    away_goal_model: object,
+) -> dict[str, str]:
+    return {
+        "away_goal_model": _qualified_component_name(away_goal_model),
+        "home_goal_model": _qualified_component_name(home_goal_model),
+        "outcome_base_model": _qualified_component_name(outcome_base_model),
+        "outcome_model": _qualified_component_name(outcome_model),
+    }
+
+
+def _validate_string_mapping(value: object, field: str) -> dict[str, str]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"model bundle provenance {field} is malformed")
+    normalized = {str(key): item for key, item in value.items()}
+    if list(normalized) != sorted(normalized) or any(
+        not key.strip() or not isinstance(item, str) or not item.strip()
+        for key, item in normalized.items()
+    ):
+        raise ValueError(f"model bundle provenance {field} is malformed")
+    return normalized
+
+
 def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     metadata = bundle.metadata
     if missing := REQUIRED_PROVENANCE_FIELDS - metadata.keys():
@@ -657,6 +711,8 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     if not isinstance(metadata["seed"], int) or isinstance(metadata["seed"], bool):
         raise ValueError("model bundle provenance field seed is malformed")
     _validate_estimator_parameters(metadata["estimator_parameters"])
+    _validate_string_mapping(metadata["runtime"], "runtime")
+    _validate_string_mapping(metadata["fitted_components"], "fitted_components")
     coverage_start, coverage_end = _validate_data_coverage(metadata["data_coverage"])
     if not coverage_start <= training_cutoff <= coverage_end:
         raise ValueError("model bundle provenance training_cutoff is outside data_coverage")
@@ -806,7 +862,7 @@ def train_outcome_model(
     holdout_contract_path: str | Path | None = None,
     evaluation_version: str = MODEL_VERSION,
     allow_new_evaluation: bool = False,
-    pipeline: FeaturePipeline | None = None,
+    pipeline: Any | None = None,
 ) -> ModelBundle | None:
     """Train, calibrate, evaluate, and persist one leakage-free stacked bundle."""
     frame = (pipeline or FeaturePipeline()).build_dataset()
@@ -878,6 +934,10 @@ def train_outcome_model(
     }
     data_coverage = _data_coverage(frame)
     training_cutoff = split.train["utc_date"].max().isoformat()
+    runtime = _runtime_provenance()
+    fitted_components = _fitted_component_provenance(
+        calibrated, base_classifier, home_goal_model, away_goal_model
+    )
     build_manifest = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
@@ -891,6 +951,8 @@ def train_outcome_model(
         "estimator_parameters": estimator_parameters,
         "data_coverage": data_coverage,
         "frozen_manifest_hash": holdout_contract["manifest_content_hash"],
+        "runtime": runtime,
+        "fitted_components": fitted_components,
         "seed": RANDOM_SEED,
     }
     build_id = _provenance_build_id(build_manifest)
@@ -930,15 +992,11 @@ def train_outcome_model(
         "holdout_contract_schema_version": holdout_contract["contract_schema_version"],
         "estimator_parameters": estimator_parameters,
         "data_coverage": data_coverage,
+        "fitted_components": fitted_components,
         "oof_folds": fold_metadata,
         "metrics": metrics,
         "calibration_method": "sigmoid with sklearn FrozenEstimator",
-        "runtime": {
-            "python": platform.python_version(),
-            "pandas": version("pandas"),
-            "scikit_learn": version("scikit-learn"),
-            "xgboost": version("xgboost"),
-        },
+        "runtime": runtime,
         "limitations": [
             "Retrospective evaluation does not establish betting profitability.",
             "Historical xG, odds, injuries, lineups, and other snapshots are excluded without an as-of contract.",

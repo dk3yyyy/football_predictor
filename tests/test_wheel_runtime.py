@@ -19,6 +19,7 @@ def test_built_wheel_runs_documented_operational_modules_outside_checkout(tmp_pa
             ".git",
             ".venv",
             ".pytest_cache",
+            ".pytest-tmp",
             ".ruff_cache",
             ".mypy_cache",
             "__pycache__",
@@ -58,6 +59,7 @@ assert callable(seed_accuracy.main)
 assert resources.files("migrations").joinpath("script.py.mako").is_file()
 assert resources.files("migrations").joinpath("versions", "0002_artifact_identity.py").is_file()
 assert resources.files("migrations").joinpath("versions", "0003_persistence_invariants.py").is_file()
+assert resources.files("migrations").joinpath("versions", "0004_backend_safety.py").is_file()
 revision = migrate_database("sqlite:///" + str(Path.cwd() / "wheel-smoke.db"))
 assert revision == HEAD_REVISION
 print("wheel-smoke-ok", revision)
@@ -76,6 +78,6 @@ print("wheel-smoke-ok", revision)
         text=True,
     )
 
-    assert result.stdout.strip() == "wheel-smoke-ok 0003_persistence_invariants"
+    assert result.stdout.strip() == "wheel-smoke-ok 0004_backend_safety"
     assert database_path.is_file()
     assert str(ROOT) not in result.stdout + result.stderr

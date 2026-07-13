@@ -4,9 +4,12 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text
 
 import scheduler as scheduler_module
 from config import settings
+from db.database import Database
+from db.migrations import migrate_database
 from scheduler import (
     JobExecutionError,
     JobResult,
@@ -65,7 +68,7 @@ class PartialFixtureScraper(FixtureScraper):
 
 class InvalidResultScraper:
     def scrape_results(self, league_key: str, days_back: int) -> list[dict]:
-        return [{"match_id": 1, "winner": "CANCELLED"}]
+        return [{"match_id": 1, "source": "fixture", "winner": "CANCELLED"}]
 
 
 class PartialStatsScraper:
@@ -130,9 +133,8 @@ def test_fixture_job_raises_observable_partial_failure() -> None:
 
 def test_result_job_surfaces_invalid_upstream_outcomes(monkeypatch) -> None:
     class RejectingDatabase(RecordingDatabase):
-        def update_predictions_for_match(self, match_id: int, actual_winner: str) -> None:
-            if actual_winner not in {"HOME_TEAM", "DRAW", "AWAY_TEAM"}:
-                raise ValueError("actual_winner is invalid")
+        def persist_results_and_reconcile(self, records: list[dict]) -> int:
+            raise ValueError("actual_winner is invalid")
 
     monkeypatch.setattr(scheduler_module, "_backfill_match_details", lambda *_args: (0, ()))
 
@@ -166,10 +168,15 @@ def test_squad_stats_resolves_current_season_when_the_job_runs(monkeypatch) -> N
     scraper = RecordingStatsScraper()
     configured_values: list[str | None] = []
     monkeypatch.setenv("FOOTBALL_CURRENT_SEASON", "2031")
+
+    def parse_current_season(value: str | None) -> int:
+        configured_values.append(value)
+        return 2031
+
     monkeypatch.setattr(
         settings,
         "parse_current_season",
-        lambda value: configured_values.append(value) or 2031,
+        parse_current_season,
     )
 
     job_squad_stats(
@@ -194,6 +201,75 @@ def test_scheduler_jobs_are_non_overlapping_coalesced_and_replaceable() -> None:
     assert job.max_instances == 1
     assert job.coalesce is True
     assert job.misfire_grace_time == 300
+
+
+def test_database_lease_excludes_other_owners_and_recovers_after_expiry(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'leases.db'}"
+    migrate_database(url)
+    first = Database(url)
+    second = Database(url)
+
+    assert first.acquire_job_lease("fixtures", "owner-a", ttl_seconds=60, now_epoch=100)
+    assert not second.acquire_job_lease("fixtures", "owner-b", ttl_seconds=60, now_epoch=120)
+    assert second.acquire_job_lease("fixtures", "owner-b", ttl_seconds=60, now_epoch=161)
+    assert not first.release_job_lease("fixtures", "owner-a")
+    assert second.release_job_lease("fixtures", "owner-b")
+
+
+def test_scheduler_entrypoint_fails_closed_without_explicit_enable(monkeypatch) -> None:
+    monkeypatch.delenv("ENABLE_SCHEDULER", raising=False)
+    monkeypatch.setattr(scheduler_module, "build_scheduler", lambda: pytest.fail("must not build"))
+
+    with pytest.raises(RuntimeError, match="disabled"):
+        scheduler_module.main()
+
+
+def test_result_persistence_and_reconciliation_are_atomic(tmp_path, monkeypatch) -> None:
+    url = f"sqlite:///{tmp_path / 'atomic-results.db'}"
+    migrate_database(url)
+    database = Database(url)
+    database.log_prediction(
+        {
+            "match_id": 1,
+            "source": "fixture",
+            "match_date": "2026-08-15T15:00:00+00:00",
+            "model_name": "model",
+            "model_version": "1",
+            "run_kind": "live",
+            "run_id": "run",
+            "artifact_id": "artifact",
+            "feature_data_cutoff": "2026-08-01T00:00:00+00:00",
+            "pred_home_win": 0.6,
+            "pred_draw": 0.2,
+            "pred_away_win": 0.2,
+            "created_at": "2026-08-02T00:00:00+00:00",
+        }
+    )
+
+    def fail_reconcile(*_args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(database, "_reconcile_result_connection", fail_reconcile)
+    with pytest.raises(RuntimeError, match="boom"):
+        database.persist_results_and_reconcile(
+            [
+                {
+                    "match_id": 1,
+                    "source": "fixture",
+                    "winner": "HOME_TEAM",
+                    "status": "FINISHED",
+                }
+            ]
+        )
+
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM matches")).scalar_one() == 0
+        assert (
+            connection.execute(
+                text("SELECT actual_winner FROM predictions_log")
+            ).scalar_one_or_none()
+            is None
+        )
 
 
 def test_scheduler_honours_an_explicitly_empty_configuration() -> None:

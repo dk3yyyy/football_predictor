@@ -4,11 +4,11 @@ import json
 import socket
 import sqlite3
 import stat
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from sqlalchemy import Column, Integer, Table, inspect, text
-from sqlalchemy.exc import IntegrityError, StatementError
 
 from config import settings
 from db import demo_data
@@ -25,6 +25,7 @@ def _url(path: Path) -> str:
 def _prediction(**overrides: object) -> dict:
     record = {
         "match_id": 101,
+        "source": "fixture",
         "home_team": "Northbridge FC",
         "away_team": "Riverside Athletic",
         "match_date": "2026-08-15T15:00:00+00:00",
@@ -39,13 +40,14 @@ def _prediction(**overrides: object) -> dict:
         "pred_draw": 0.3,
         "pred_away_win": 0.2,
         "confidence": 0.5,
+        "created_at": "2026-08-02T00:00:00+00:00",
     }
     record.update(overrides)
     return record
 
 
 def _rewrite_prediction_schema(database_path: Path, old: str, new: str) -> None:
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='predictions_log'"
         ).fetchone()[0]
@@ -82,7 +84,7 @@ def test_migration_is_idempotent_on_empty_database(tmp_path: Path) -> None:
 
 def test_migration_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> None:
     database_path = tmp_path / "false-head.db"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
         connection.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (HEAD_REVISION,))
 
@@ -94,7 +96,7 @@ def test_migration_rejects_a_head_stamped_incomplete_schema(tmp_path: Path) -> N
     ("old", "new"),
     [
         (
-            "UNIQUE (match_id, model_name, model_version, run_kind, artifact_id)",
+            "UNIQUE (source, match_id, model_name, model_version, run_kind, artifact_id)",
             "UNIQUE (match_id)",
         ),
         (
@@ -130,7 +132,7 @@ def test_initial_revision_does_not_create_tables_from_current_application_metada
 
 def test_legacy_database_backup_is_owner_only(tmp_path: Path) -> None:
     database_path = tmp_path / "private.db"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("CREATE TABLE legacy_data (id INTEGER PRIMARY KEY)")
     database_path.chmod(0o644)
 
@@ -142,7 +144,7 @@ def test_legacy_database_backup_is_owner_only(tmp_path: Path) -> None:
 
 def test_legacy_database_backup_includes_committed_wal_rows(tmp_path: Path) -> None:
     database_path = tmp_path / "wal.db"
-    with sqlite3.connect(database_path) as writer:
+    with closing(sqlite3.connect(database_path)) as writer, writer:
         assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
         writer.execute("CREATE TABLE legacy_data (id INTEGER PRIMARY KEY, value TEXT)")
         writer.commit()
@@ -152,7 +154,7 @@ def test_legacy_database_backup_includes_committed_wal_rows(tmp_path: Path) -> N
         migrate_database(_url(database_path))
 
         backup_path = tmp_path / f"wal.db.pre-{HEAD_REVISION}.bak"
-        with sqlite3.connect(backup_path) as backup:
+        with closing(sqlite3.connect(backup_path)) as backup, backup:
             assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert (
                 backup.execute("SELECT value FROM legacy_data").fetchone()[0] == "committed-in-wal"
@@ -320,6 +322,7 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
     second_id = db.log_prediction(
         _prediction(
             pred_home_win=0.6,
+            pred_away_win=0.1,
             run_id="rerun",
             created_at="2026-08-02T00:00:00Z",
         )
@@ -376,6 +379,7 @@ def test_prediction_identity_preserves_distinct_artifacts_and_retries_in_place(
             artifact_id="artifact-a",
             run_id="artifact-a:attempt-2",
             pred_home_win=0.6,
+            pred_away_win=0.1,
         )
     )
     artifact_b = db.log_prediction(
@@ -395,12 +399,110 @@ def test_prediction_identity_preserves_distinct_artifacts_and_retries_in_place(
         ("artifact-a", "artifact-a:attempt-2", 0.6),
         ("artifact-b", "artifact-b:attempt-1", 0.5),
     ]
-    db.update_predictions_for_match(101, "HOME_TEAM")
-    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
-        "total": 2,
-        "correct": 2,
+    db.update_predictions_for_match("fixture", 101, "HOME_TEAM")
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", "artifact-a") == {
+        "total": 1,
+        "correct": 1,
         "accuracy_pct": 100.0,
     }
+
+
+def test_match_replay_requires_normalized_provider_identity(tmp_path: Path) -> None:
+    url = _url(tmp_path / "match-identity.db")
+    migrate_database(url)
+    db = Database(url)
+
+    for source in (None, "", "   "):
+        with pytest.raises(ValueError, match="source"):
+            db.upsert_matches([{"match_id": 42, "source": source}])
+
+    db.upsert_matches([{"match_id": 42, "source": " fixture ", "status": "SCHEDULED"}])
+    db.upsert_matches([{"match_id": 42, "source": "fixture", "status": "FINISHED"}])
+    with db.engine.connect() as connection:
+        rows = connection.execute(text("SELECT source, status FROM matches")).all()
+    assert [tuple(row) for row in rows] == [("fixture", "FINISHED")]
+
+
+def test_prediction_results_are_scoped_by_provider_identity(tmp_path: Path) -> None:
+    url = _url(tmp_path / "provider-results.db")
+    migrate_database(url)
+    db = Database(url)
+    fixture_id = db.log_prediction(_prediction(source="fixture", artifact_id="artifact-a"))
+    other_id = db.log_prediction(_prediction(source="other", artifact_id="artifact-a"))
+
+    db.update_predictions_for_match("fixture", 101, "HOME_TEAM")
+
+    with db.engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT id, actual_winner FROM predictions_log ORDER BY id")
+        ).all()
+    assert [tuple(row) for row in rows] == [(fixture_id, "HOME_TEAM"), (other_id, None)]
+
+
+@pytest.mark.parametrize(
+    "probabilities",
+    [
+        (2.0, -1.0, 0.0),
+        (0.5, 0.3, 0.3),
+        (float("nan"), 0.5, 0.5),
+        (None, 0.5, 0.5),
+    ],
+)
+def test_prediction_storage_rejects_invalid_probability_vectors(
+    tmp_path: Path, probabilities: tuple[object, object, object]
+) -> None:
+    url = _url(tmp_path / "invalid-probabilities.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(ValueError, match="probabilit"):
+        db.log_prediction(
+            _prediction(
+                pred_home_win=probabilities[0],
+                pred_draw=probabilities[1],
+                pred_away_win=probabilities[2],
+            )
+        )
+
+
+def test_live_prediction_requires_cutoff_no_later_than_creation(tmp_path: Path) -> None:
+    url = _url(tmp_path / "cutoff-chronology.db")
+    migrate_database(url)
+    db = Database(url)
+
+    with pytest.raises(ValueError, match="cutoff.*created_at"):
+        db.log_prediction(
+            _prediction(
+                feature_data_cutoff="2026-08-02T00:00:00+00:00",
+                created_at="2026-08-01T00:00:00+00:00",
+            )
+        )
+
+
+def test_tied_prediction_abstains_from_correctness_and_metrics(tmp_path: Path) -> None:
+    url = _url(tmp_path / "tie-policy.db")
+    migrate_database(url)
+    db = Database(url)
+    prediction_id = db.log_prediction(
+        _prediction(
+            pred_home_win=0.4,
+            pred_draw=0.4,
+            pred_away_win=0.2,
+            actual_winner="HOME_TEAM",
+        )
+    )
+
+    with db.engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT correct FROM predictions_log WHERE id=:id"), {"id": prediction_id}
+            ).scalar_one_or_none()
+            is None
+        )
+    assert (
+        db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", "artifact-default")["total"]
+        == 0
+    )
 
 
 def test_prediction_storage_rejects_omitted_artifact_without_mutating_rows(
@@ -467,6 +569,7 @@ def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -
     rerun_id = db.log_prediction(
         _prediction(
             pred_home_win=0.7,
+            pred_away_win=0.0,
             actual_winner=None,
             correct=None,
             created_at="2026-08-02T00:00:00Z",
@@ -549,7 +652,7 @@ def test_result_updates_reject_invalid_outcomes_without_mutating_predictions(
         if method_name == "update_prediction_result":
             db.update_prediction_result(prediction_id, "CANCELLED")
         else:
-            db.update_predictions_for_match(101, "CANCELLED")
+            db.update_predictions_for_match("fixture", 101, "CANCELLED")
 
     with db.engine.connect() as connection:
         row = connection.execute(
@@ -569,11 +672,11 @@ def test_accuracy_fails_closed_for_historical_invalid_outcome_labels(tmp_path: P
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id,
+                    match_id, source, match_date, model_name, model_version, run_kind, run_id,
                     artifact_id, pred_home_win, pred_draw, pred_away_win,
                     actual_winner, correct, created_at
                 ) VALUES (
-                    303, '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
+                    303, 'fixture', '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
                     '3.0.0', 'live', 'invalid-history', 'artifact-invalid',
                     0.5, 0.3, 0.2, 'CANCELLED', 0, '2026-08-01T00:00:00+00:00'
                 )
@@ -582,7 +685,7 @@ def test_accuracy_fails_closed_for_historical_invalid_outcome_labels(tmp_path: P
         )
         connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
-    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", "artifact-default") == {
         "total": 0,
         "correct": None,
         "accuracy_pct": None,
@@ -605,10 +708,10 @@ def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> 
             text(
                 """
                 INSERT INTO predictions_log (
-                    match_id, match_date, model_name, model_version, run_kind, run_id, artifact_id,
+                    match_id, source, match_date, model_name, model_version, run_kind, run_id, artifact_id,
                     pred_home_win, pred_draw, pred_away_win, actual_winner, correct, created_at
                 ) VALUES (
-                    202, '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
+                    202, 'fixture', '2026-08-15T15:00:00+00:00', 'temporal-stacked-xgboost',
                     '3.0.0', 'live', 'invalid-history', 'invalid-history', 0.5, 0.3, 0.2,
                     'HOME_TEAM', 1, '2026-08-15T15:00:00+00:00'
                 )
@@ -617,7 +720,7 @@ def test_live_accuracy_excludes_historical_post_kickoff_rows(tmp_path: Path) -> 
         )
         connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
 
-    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0") == {
+    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", "artifact-default") == {
         "total": 1,
         "correct": 1,
         "accuracy_pct": 100.0,
@@ -629,7 +732,7 @@ def test_prediction_batch_rolls_back_when_any_write_fails(tmp_path: Path) -> Non
     migrate_database(url)
     db = Database(url)
 
-    with pytest.raises(StatementError):
+    with pytest.raises(ValueError, match="probabilit"):
         db.log_predictions(
             [
                 _prediction(match_id=201),
@@ -662,7 +765,9 @@ def test_live_accuracy_excludes_backtest_and_demo_rows(tmp_path: Path) -> None:
         )
     )
 
-    assert db.get_prediction_accuracy("temporal-stacked-xgboost", "3.0.0", run_kind="live") == {
+    assert db.get_prediction_accuracy(
+        "temporal-stacked-xgboost", "3.0.0", "artifact-default", run_kind="live"
+    ) == {
         "total": 2,
         "correct": 2,
         "accuracy_pct": 100.0,
@@ -674,7 +779,7 @@ def test_failed_batch_is_rolled_back(tmp_path: Path) -> None:
     migrate_database(url)
     db = Database(url)
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="identity"):
         db.upsert_matches(
             [
                 {"match_id": 1, "source": "fixture", "home_team_name": "Valid"},

@@ -21,6 +21,7 @@ from config.settings import (
 LEAGUE_KEY_MAX_LENGTH = 50
 MODEL_NAME_MAX_LENGTH = 80
 MODEL_VERSION_MAX_LENGTH = 20
+ARTIFACT_ID_MAX_LENGTH = 100
 LEAGUE_KEY_PATTERN = r"^[a-z0-9_]+$"
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
 
@@ -59,6 +60,14 @@ ModelVersion = Annotated[
     Query(
         min_length=1,
         max_length=MODEL_VERSION_MAX_LENGTH,
+        pattern=MODEL_NAME_PATTERN,
+    ),
+]
+ArtifactId = Annotated[
+    str,
+    Query(
+        min_length=1,
+        max_length=ARTIFACT_ID_MAX_LENGTH,
         pattern=MODEL_NAME_PATTERN,
     ),
 ]
@@ -116,6 +125,7 @@ class MetricsParameters(BaseModel):
 
     model_name: ModelName = "temporal-stacked-xgboost"
     model_version: ModelVersion
+    artifact_id: ArtifactId
     run_kind: EvaluationRunKind = "live"
 
 
@@ -138,6 +148,7 @@ class BoundedDateRange(BaseModel):
 
 
 __all__ = [
+    "ArtifactId",
     "ApiOffset",
     "ApiPageSize",
     "BoundedDateRange",

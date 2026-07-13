@@ -78,10 +78,11 @@ class SyntheticServingPipeline:
         for offset, feature in enumerate(MODEL_FEATURES):
             frame[feature] = 500.0 + offset / 100.0
         frame["match_id"] = 999
+        frame["source"] = "synthetic"
         frame["home_team_name"] = "Future Home"
         frame["away_team_name"] = "Future Away"
         frame["utc_date"] = pd.Timestamp("2027-01-01", tz="UTC")
-        frame["feature_data_cutoff"] = pd.Timestamp("2026-12-01", tz="UTC")
+        frame["feature_data_cutoff"] = pd.Timestamp("2026-07-01", tz="UTC")
         frame["league_key"] = "synthetic"
         return frame.head(max_matches)
 

@@ -70,6 +70,8 @@ def _provenance_build_id(metadata: dict[str, object]) -> str:
         "estimator_parameters",
         "data_coverage",
         "frozen_manifest_hash",
+        "runtime",
+        "fitted_components",
         "seed",
     )
     return hashlib.sha256(
@@ -110,6 +112,20 @@ def _valid_provenance() -> dict[str, object]:
             "end": "2024-01-31T00:00:00+00:00",
         },
         "frozen_manifest_hash": "c" * 64,
+        "runtime": {
+            "joblib": "1.5.0",
+            "numpy": "2.3.0",
+            "pandas": "2.3.0",
+            "python": "3.14.0",
+            "scikit_learn": "1.7.0",
+            "xgboost": "3.0.0",
+        },
+        "fitted_components": {
+            "away_goal_model": "sklearn.pipeline.Pipeline",
+            "home_goal_model": "sklearn.pipeline.Pipeline",
+            "outcome_base_model": "sklearn.pipeline.Pipeline",
+            "outcome_model": "sklearn.calibration.CalibratedClassifierCV",
+        },
         "seed": 42,
     }
     metadata["build_id"] = _provenance_build_id(metadata)
@@ -391,6 +407,18 @@ def test_metrics_include_proper_scores_calibration_and_train_only_baselines() ->
     assert metrics["calibration"]["maximum_ece"] == pytest.approx(max(expected_ece.values()))
 
 
+def test_metrics_abstain_on_probability_ties_instead_of_using_label_order() -> None:
+    metrics = compute_classification_metrics(
+        np.array([0, 1, 2]),
+        np.array([0, 2]),
+        np.array([[0.4, 0.4, 0.2], [0.1, 0.2, 0.7]], dtype=float),
+    )
+
+    assert metrics["abstention_count"] == 1
+    assert metrics["accuracy_sample_count"] == 1
+    assert metrics["accuracy"] == 1.0
+
+
 def test_metric_arithmetic_honors_bin_edges_and_fixed_classes_without_metadata() -> None:
     y_train = np.array([0, 0, 0, 1, 2])
     y_test = np.array([0, 0, 2, 2, 0])
@@ -483,6 +511,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
         def build_fixtures_predict_set(self, max_matches: int = 1) -> pd.DataFrame:
             fixture = _training_frame(1)
             fixture["match_id"] = 999
+            fixture["source"] = "synthetic"
             fixture["home_team_name"] = "Future Home"
             fixture["away_team_name"] = "Future Away"
             fixture["utc_date"] = pd.Timestamp("2026-01-01", tz="UTC")
@@ -687,6 +716,21 @@ def test_model_bundle_load_rejects_build_id_not_bound_to_manifest(tmp_path: Path
 
     with pytest.raises(ValueError, match="build_id"):
         load_model_bundle(artifact)
+
+
+def test_build_id_binds_runtime_and_fitted_component_identity() -> None:
+    baseline = _valid_provenance()
+    identical = json.loads(json.dumps(baseline))
+    changed_runtime = json.loads(json.dumps(baseline))
+    changed_components = json.loads(json.dumps(baseline))
+    cast(dict[str, str], changed_runtime["runtime"])["xgboost"] = "9.9.9"
+    cast(dict[str, str], changed_components["fitted_components"])["outcome_model"] = (
+        "replacement.Calibrator"
+    )
+
+    assert _provenance_build_id(identical) == baseline["build_id"]
+    assert _provenance_build_id(changed_runtime) != baseline["build_id"]
+    assert _provenance_build_id(changed_components) != baseline["build_id"]
 
 
 def test_model_bundle_load_rejects_checksum_valid_training_cutoff_drift(

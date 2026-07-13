@@ -30,7 +30,7 @@ format-check:
 	$(UV_RUN) ruff format --check $(TRACKED_PYTHON)
 
 type:
-	$(UV_RUN) mypy config db features models api dashboard scheduler.py
+	$(UV_RUN) mypy $(TRACKED_PYTHON)
 
 test:
 	$(UV_RUN) pytest -q

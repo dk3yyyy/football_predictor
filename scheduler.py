@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -54,8 +55,8 @@ def _raise_if_failed(result: JobResult) -> JobResult:
 
 
 def job_fixtures(
-    database: Database | None = None,
-    scraper: FootballDataScraper | None = None,
+    database: Any | None = None,
+    scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
 ) -> JobResult:
@@ -110,8 +111,8 @@ def _backfill_match_details(
 
 
 def job_results(
-    database: Database | None = None,
-    scraper: FootballDataScraper | None = None,
+    database: Any | None = None,
+    scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
 ) -> JobResult:
@@ -126,10 +127,7 @@ def job_results(
         attempted += 1
         try:
             results = scraper.scrape_results(league_key, days_back=3)
-            written += database.upsert_matches(results)
-            for match in results:
-                if match.get("match_id") and match.get("winner"):
-                    database.update_predictions_for_match(match["match_id"], match["winner"])
+            written += database.persist_results_and_reconcile(results)
             succeeded += 1
         except Exception:
             failures.append(league_key)
@@ -149,8 +147,8 @@ def job_results(
 
 
 def job_squad_stats(
-    database: Database | None = None,
-    scraper: FBrefScraper | None = None,
+    database: Any | None = None,
+    scraper: Any | None = None,
     *,
     leagues: Mapping[str, str | None] | None = None,
     season: int | None = None,
@@ -251,14 +249,34 @@ def on_job_error(event: Any) -> None:
     logger.error("Job '%s' failed: %s", event.job_id, event.exception)
 
 
+def _run_with_lease(
+    job_name: str,
+    function: Callable[[], JobResult],
+    database: Database,
+    owner_id: str,
+    lease_ttl_seconds: int,
+) -> JobResult:
+    if not database.acquire_job_lease(job_name, owner_id, ttl_seconds=lease_ttl_seconds):
+        raise JobExecutionError(JobResult(job_name, 0, 0, 1, 0, ("active-database-lease",)))
+    try:
+        return function()
+    finally:
+        if not database.release_job_lease(job_name, owner_id):
+            logger.warning("Job lease was no longer owned at release: job=%s", job_name)
+
+
 def build_scheduler(
     *,
     jobs: Mapping[str, Callable[[], JobResult]] | None = None,
     schedule: Mapping[str, str] | None = None,
     misfire_grace_time: int = 3600,
+    lease_database: Database | None = None,
+    lease_ttl_seconds: int = 7200,
 ) -> BlockingScheduler:
     registry = JOBS if jobs is None else jobs
     configured_schedule = settings.SCHEDULE if schedule is None else schedule
+    lease_database = lease_database or Database()
+    owner_id = f"scheduler-{uuid4()}"
     scheduler = BlockingScheduler(timezone="UTC")
     scheduler.add_listener(on_job_executed, EVENT_JOB_EXECUTED)
     scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)
@@ -268,8 +286,9 @@ def build_scheduler(
             logger.warning("No function for scheduled job: %s", job_name)
             continue
         scheduler.add_job(
-            function,
+            _run_with_lease,
             trigger=CronTrigger.from_crontab(cron_expression, timezone="UTC"),
+            args=(job_name, function, lease_database, owner_id, lease_ttl_seconds),
             id=job_name,
             name=job_name,
             misfire_grace_time=misfire_grace_time,
@@ -285,7 +304,9 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
     )
-    logger.info("Starting single-process football predictor scheduler")
+    if os.getenv("ENABLE_SCHEDULER", "").strip().lower() not in {"1", "true", "yes"}:
+        raise RuntimeError("Scheduler is disabled; set ENABLE_SCHEDULER=true to start it")
+    logger.info("Starting football predictor scheduler with database-backed leases")
     if os.getenv("SCHEDULER_RUN_ON_STARTUP", "").strip().lower() in {"1", "true", "yes"}:
         run_job("fixtures")
 

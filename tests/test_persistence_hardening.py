@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -59,13 +61,14 @@ class _Bundle:
 
 
 class _Pipeline:
-    cutoff = "2026-08-01T15:00:00Z"
+    cutoff = "2026-07-01T15:00:00Z"
 
     def build_fixtures_predict_set(self) -> pd.DataFrame:
         return pd.DataFrame(
             [
                 {
                     "match_id": 501,
+                    "source": "fixture",
                     "home_team_name": "Home",
                     "away_team_name": "Away",
                     "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
@@ -113,6 +116,119 @@ def test_snapshot_replays_are_idempotent(tmp_path: Path) -> None:
     assert counts == {"possession_stats": 1, "defensive_stats": 1, "injury_reports": 1}
 
 
+@pytest.mark.parametrize(
+    ("method_name", "record", "missing_field"),
+    [
+        (
+            "insert_xg_stats",
+            {
+                "source": "fixture",
+                "league_key": "league",
+                "season": 2026,
+                "team_name": "A",
+                "scraped_at": "cutoff",
+            },
+            "league_key",
+        ),
+        (
+            "insert_possession_stats",
+            {
+                "source": "fixture",
+                "league_key": "league",
+                "season": 2026,
+                "team_name": "A",
+                "scraped_at": "cutoff",
+            },
+            "season",
+        ),
+        (
+            "insert_defensive_stats",
+            {
+                "source": "fixture",
+                "league_key": "league",
+                "season": 2026,
+                "team_name": "A",
+                "scraped_at": "cutoff",
+            },
+            "team_name",
+        ),
+        (
+            "insert_injuries",
+            {
+                "source": "fixture",
+                "team_name": "A",
+                "player_name": "P",
+                "status": "injured",
+                "scraped_at": "cutoff",
+            },
+            "player_name",
+        ),
+        (
+            "insert_odds",
+            {
+                "source": "fixture",
+                "league_key": "league",
+                "home_team": "A",
+                "away_team": "B",
+                "match_date": "kickoff",
+                "scraped_at": "cutoff",
+            },
+            "scraped_at",
+        ),
+    ],
+)
+def test_snapshot_writes_reject_incomplete_identity(
+    tmp_path: Path, method_name: str, record: dict, missing_field: str
+) -> None:
+    url = _url(tmp_path / f"{method_name}.db")
+    migrate_database(url)
+    database = Database(url)
+    invalid = {**record, missing_field: "   " if missing_field != "season" else None}
+
+    with pytest.raises(ValueError, match="identity"):
+        getattr(database, method_name)([invalid])
+
+
+def test_snapshot_unique_identity_is_safe_across_database_instances(tmp_path: Path) -> None:
+    url = _url(tmp_path / "concurrent-snapshots.db")
+    migrate_database(url)
+    record = {
+        "source": "fixture",
+        "league_key": "league",
+        "season": 2026,
+        "team_name": "A",
+        "scraped_at": "cutoff",
+        "possession_pct": 55.0,
+    }
+
+    def replay(_index: int) -> int:
+        return Database(url).insert_possession_stats([record])
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(replay, range(8)))
+
+    with Database(url).engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM possession_stats")).scalar_one() == 1
+
+
+def test_snapshot_schema_rejects_null_identity_bypassing_application(tmp_path: Path) -> None:
+    url = _url(tmp_path / "direct-null-snapshot.db")
+    migrate_database(url)
+    database = Database(url)
+
+    with pytest.raises(IntegrityError):
+        with database.engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO possession_stats
+                        (source, league_key, season, team_name, scraped_at)
+                    VALUES ('fixture', NULL, 2026, 'A', 'cutoff')
+                    """
+                )
+            )
+
+
 def test_squad_stats_job_is_atomic_on_mid_snapshot_failure(tmp_path: Path) -> None:
     url = _url(tmp_path / "atomic-squad.db")
     migrate_database(url)
@@ -151,7 +267,7 @@ def test_squad_stats_job_is_atomic_on_mid_snapshot_failure(tmp_path: Path) -> No
 def test_head_stamped_schema_missing_named_index_is_rejected(tmp_path: Path) -> None:
     database_path = tmp_path / "missing-index.db"
     migrate_database(_url(database_path))
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("DROP INDEX ix_odds_teams_date")
 
     with pytest.raises(RuntimeError, match="odds missing indexes.*ix_odds_teams_date"):
@@ -204,10 +320,10 @@ def test_prediction_persists_cutoff_and_rejects_retry_drift(tmp_path: Path) -> N
     migrate_database(url)
     database = Database(url)
     first = get_predictions(database=database, bundle=_Bundle(), pipeline=_Pipeline())
-    assert first[0]["feature_data_cutoff"] == "2026-08-01T15:00:00+00:00"
+    assert first[0]["feature_data_cutoff"] == "2026-07-01T15:00:00+00:00"
 
     class DriftedPipeline(_Pipeline):
-        cutoff = "2026-08-02T15:00:00Z"
+        cutoff = "2026-07-02T15:00:00Z"
 
     with pytest.raises(ValueError, match="feature_data_cutoff.*existing prediction"):
         get_predictions(database=database, bundle=_Bundle(), pipeline=DriftedPipeline())
@@ -215,7 +331,7 @@ def test_prediction_persists_cutoff_and_rejects_retry_drift(tmp_path: Path) -> N
 
 def test_migration_deduplicates_legacy_snapshot_rows(tmp_path: Path) -> None:
     database_path = tmp_path / "legacy-snapshots.db"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute(
             "CREATE TABLE possession_stats (id INTEGER PRIMARY KEY, source VARCHAR(50), "
             "league_key VARCHAR(50), season INTEGER, team_name VARCHAR(100), "
@@ -231,7 +347,7 @@ def test_migration_deduplicates_legacy_snapshot_rows(tmp_path: Path) -> None:
 
     migrate_database(_url(database_path))
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         assert connection.execute(
             "SELECT COUNT(*), possession_pct FROM possession_stats"
         ).fetchone() == (1, 56.0)
@@ -245,7 +361,7 @@ def test_migration_preserves_unverifiable_live_rows_as_explicit_legacy(tmp_path:
     config.set_main_option("script_location", str(ROOT / "migrations"))
     config.set_main_option("sqlalchemy.url", url)
     command.upgrade(config, "0002_artifact_identity")
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute(
             """
             INSERT INTO predictions_log (
@@ -258,7 +374,7 @@ def test_migration_preserves_unverifiable_live_rows_as_explicit_legacy(tmp_path:
 
     migrate_database(url)
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         row = connection.execute(
             "SELECT run_kind, artifact_id, feature_data_cutoff FROM predictions_log"
         ).fetchone()

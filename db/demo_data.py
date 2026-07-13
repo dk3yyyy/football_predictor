@@ -74,6 +74,7 @@ def bootstrap_demo_data(url: str | None = None) -> dict[str, int]:
         db.log_prediction(
             {
                 "match_id": match["match_id"],
+                "source": "synthetic-demo",
                 "home_team": match["home_team_name"],
                 "away_team": match["away_team_name"],
                 "match_date": match["utc_date"],

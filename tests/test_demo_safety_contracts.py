@@ -119,6 +119,7 @@ def test_demo_metrics_cannot_be_presented_as_genuine_model_performance(tmp_path:
         params={
             "model_name": "synthetic-demo-model",
             "model_version": "fixture-v1",
+            "artifact_id": "synthetic-fixture-v1",
             "run_kind": "demo",
         },
     )
