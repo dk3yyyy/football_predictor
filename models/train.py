@@ -514,6 +514,7 @@ def compute_classification_metrics(
         ),
         "accuracy_sample_count": int(unique_prediction.sum()),
         "abstention_count": int((~unique_prediction).sum()),
+        "accuracy_coverage": float(unique_prediction.mean()),
         "log_loss": float(log_loss(truth, probabilities, labels=LABEL_ORDER)),
         "multiclass_brier": _multiclass_brier(truth, probabilities),
         "calibration": {
@@ -522,7 +523,12 @@ def compute_classification_metrics(
             "maximum_ece": max(classwise_ece.values()),
         },
         "majority_class": majority_class,
-        "majority_accuracy": float(np.mean(truth == majority_class)),
+        "majority_accuracy": (
+            float(np.mean(truth[unique_prediction] == majority_class))
+            if unique_prediction.any()
+            else None
+        ),
+        "majority_accuracy_sample_count": int(unique_prediction.sum()),
         "training_class_priors": priors.tolist(),
         "prior_log_loss": float(log_loss(truth, prior_probabilities, labels=LABEL_ORDER)),
         "prior_multiclass_brier": _multiclass_brier(truth, prior_probabilities),

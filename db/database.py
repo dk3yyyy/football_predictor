@@ -36,7 +36,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
-    func,
     pool,
     text,
 )
@@ -157,12 +156,15 @@ match_details = Table(
     "match_details",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("match_id", Integer, nullable=False, unique=True),
+    Column("match_id", Integer, nullable=False),
+    Column("source", String(50), nullable=False),
     Column("lineups", Text),  # JSON
     Column("goals", Text),  # JSON
     Column("bookings", Text),  # JSON
     Column("subs", Text),  # JSON
     Column("scraped_at", String(30)),
+    UniqueConstraint("source", "match_id", name="uq_match_detail_source"),
+    CheckConstraint("length(trim(source)) > 0", name="ck_match_details_source_nonblank"),
 )
 
 standings = Table(
@@ -467,11 +469,11 @@ class Database:
 
     def insert_match_details(self, record: dict) -> int:
         """Serialise JSON fields and insert."""
-        row = {**record}
+        row = self._normalize_identity([record], ["source", "match_id"])[0]
         for field in ("lineups", "goals", "bookings", "subs"):
             if isinstance(row.get(field), (dict, list)):
                 row[field] = json.dumps(row[field])
-        return self._upsert(match_details, [row], conflict_cols=["match_id"])
+        return self._upsert(match_details, [row], conflict_cols=["source", "match_id"])
 
     def insert_xg_stats(self, records: list[dict]) -> int:
         return self._upsert(
@@ -629,7 +631,7 @@ class Database:
         return self.log_predictions([record])[0]
 
     def log_predictions(self, records: list[dict]) -> list[int]:
-        """Atomically upsert a batch while keeping evaluated forecasts immutable."""
+        """Atomically insert a batch while preserving the first accepted forecast payload."""
         if not records:
             return []
         clean_records = [self._prepare_prediction(record) for record in records]
@@ -645,39 +647,31 @@ class Database:
         with self.engine.begin() as conn:
             for clean in clean_records:
                 identity = {field: clean[field] for field in identity_fields}
-                existing_cutoff = conn.execute(
-                    text(
-                        """
+                existing = (
+                    conn.execute(
+                        text(
+                            """
                         SELECT feature_data_cutoff FROM predictions_log
                         WHERE source = :source AND match_id = :match_id AND model_name = :model_name
                           AND model_version = :model_version AND run_kind = :run_kind
                           AND artifact_id = :artifact_id
                         """
-                    ),
-                    identity,
-                ).scalar_one_or_none()
-                if existing_cutoff is not None and existing_cutoff != clean.get(
+                        ),
+                        identity,
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if existing is not None and existing["feature_data_cutoff"] != clean.get(
                     "feature_data_cutoff"
                 ):
                     raise ValueError(
                         "feature_data_cutoff differs from the existing prediction identity"
                     )
-                stmt = sqlite_insert(predictions_log).values(clean)
-                update_values = {
-                    column: stmt.excluded[column]
-                    for column in clean
-                    if column not in identity_fields
-                    and column not in {"id", "actual_winner", "correct"}
-                }
-                for outcome_field in ("actual_winner", "correct"):
-                    if outcome_field in clean:
-                        update_values[outcome_field] = func.coalesce(
-                            stmt.excluded[outcome_field], predictions_log.c[outcome_field]
-                        )
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=list(identity_fields),
-                    set_=update_values,
-                    where=predictions_log.c.actual_winner.is_(None),
+                stmt = (
+                    sqlite_insert(predictions_log)
+                    .values(clean)
+                    .on_conflict_do_nothing(index_elements=list(identity_fields))
                 )
                 conn.execute(stmt)
                 prediction_id = conn.execute(

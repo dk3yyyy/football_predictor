@@ -312,6 +312,7 @@ class FootballDataScraper(BaseScraper):
 
         return {
             "match_id": match.get("id"),
+            "source": "football-data.org",
             "lineups": lineups,
             "goals": goals,
             "bookings": bookings,

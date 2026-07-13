@@ -25,6 +25,8 @@ from db.demo_data import demo_notice
 from db.migrations import HEAD_REVISION, validate_schema_connection
 from models.predict import get_predictions
 
+MIN_MUTATION_API_KEY_LENGTH = 32
+
 logger = logging.getLogger(__name__)
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
@@ -220,8 +222,8 @@ def create_app(
         if not app.state.mutation_enabled:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
         expected_key = app.state.mutation_api_key
-        if not expected_key:
-            logger.error("Mutation endpoint enabled without MUTATION_API_KEY")
+        if not expected_key or len(expected_key) < MIN_MUTATION_API_KEY_LENGTH:
+            logger.error("Mutation endpoint enabled without a sufficiently strong MUTATION_API_KEY")
             raise HTTPException(status_code=503, detail="Mutation endpoint is unavailable.")
         if credentials is None or credentials.scheme.lower() != "bearer":
             raise HTTPException(

@@ -393,10 +393,13 @@ elif page == "Evaluation":
             st.write("Data coverage", report["coverage"])
         col1, col2, col3, col4 = st.columns(4)
         col1.metric("Holdout sample (n)", report["sample_count"] or "Not available")
-        col2.metric("Accuracy", percent(report["accuracy"]))
+        col2.metric("Selective accuracy", percent(report["accuracy"]))
         col3.metric("Log loss", decimal(report["log_loss"]))
         col4.metric("Multiclass Brier", decimal(report["multiclass_brier"]))
         st.caption(
+            f"Selective accuracy evaluates {report['accuracy_sample_count'] or 0} of "
+            f"{report['sample_count'] or 0} holdout rows ({percent(report['accuracy_coverage'])} "
+            f"coverage); {report['abstention_count'] or 0} probability ties abstained. "
             f"{METRIC_EXPLANATIONS['Accuracy']} {METRIC_EXPLANATIONS['Log loss']} "
             f"{METRIC_EXPLANATIONS['Multiclass Brier']}"
         )
@@ -407,7 +410,9 @@ elif page == "Evaluation":
             f"{decimal(report['log_loss'])}; Brier {decimal(report['multiclass_brier'])}."
         )
         st.markdown(
-            f"**Training-window majority class:** accuracy {percent(report['majority_accuracy'])}."
+            f"**Training-window majority class on the same non-tied rows:** accuracy "
+            f"{percent(report['majority_accuracy'])} "
+            f"(n={report['majority_accuracy_sample_count'] or 0})."
         )
         st.markdown(
             f"**Training-window class priors:** log loss {decimal(report['prior_log_loss'])}; "

@@ -354,6 +354,9 @@ def build_holdout_report(metadata: dict[str, Any]) -> dict[str, Any]:
         "holdout_hash": metadata.get("holdout_row_key_hash"),
         "calibration_method": metadata.get("calibration_method"),
         "sample_count": metrics.get("sample_count"),
+        "accuracy_sample_count": metrics.get("accuracy_sample_count"),
+        "abstention_count": metrics.get("abstention_count"),
+        "accuracy_coverage": metrics.get("accuracy_coverage"),
         "evaluation_window": (
             f"{_date_part(boundaries.get('test_start'))} to "
             f"{_date_part(boundaries.get('test_end'))}"
@@ -363,6 +366,7 @@ def build_holdout_report(metadata: dict[str, Any]) -> dict[str, Any]:
         "log_loss": metrics.get("log_loss"),
         "multiclass_brier": metrics.get("multiclass_brier"),
         "majority_accuracy": metrics.get("majority_accuracy"),
+        "majority_accuracy_sample_count": metrics.get("majority_accuracy_sample_count"),
         "prior_log_loss": metrics.get("prior_log_loss"),
         "prior_multiclass_brier": metrics.get(
             "prior_multic_brier", metrics.get("prior_multiclass_brier")

@@ -399,11 +399,15 @@ def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
         "calibration_method": "sigmoid",
         "metrics": {
             "sample_count": 30,
+            "accuracy_sample_count": 27,
+            "abstention_count": 3,
+            "accuracy_coverage": 0.9,
             "class_support": [8, 7, 15],
             "accuracy": 0.6,
             "log_loss": 0.91,
             "multiclass_brier": 0.52,
             "majority_accuracy": 0.5,
+            "majority_accuracy_sample_count": 27,
             "prior_log_loss": 1.02,
             "prior_multiclass_brier": 0.61,
             "calibration": {
@@ -421,6 +425,10 @@ def test_holdout_report_maps_metrics_baselines_and_calibration() -> None:
     report = build_holdout_report(metadata)
 
     assert report["sample_count"] == 30
+    assert report["accuracy_sample_count"] == 27
+    assert report["abstention_count"] == 3
+    assert report["accuracy_coverage"] == pytest.approx(0.9)
+    assert report["majority_accuracy_sample_count"] == 27
     assert report["evaluation_window"] == "2025-02-01 to 2025-03-01"
     assert report["class_support"] == {"Away": 8, "Draw": 7, "Home": 15}
     assert report["accuracy"] == pytest.approx(0.6)

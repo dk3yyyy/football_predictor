@@ -15,7 +15,7 @@ from sqlalchemy import CheckConstraint, Index, UniqueConstraint, create_engine, 
 from config.settings import DATABASE_URL
 from db.database import metadata as application_metadata
 
-HEAD_REVISION = "0004_backend_safety"
+HEAD_REVISION = "0005_match_detail_source"
 EXPECTED_COLUMNS = {
     table_name: {
         column.name: (str(column.type).upper(), column.nullable) for column in table.columns

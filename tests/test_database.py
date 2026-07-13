@@ -357,9 +357,9 @@ def test_prediction_upsert_is_idempotent_and_separates_run_kinds(tmp_path: Path)
         },
         {
             "run_kind": "live",
-            "run_id": "rerun",
-            "pred_home_win": 0.6,
-            "created_at": "2026-08-02T00:00:00Z",
+            "run_id": "live-2026-08-15",
+            "pred_home_win": 0.5,
+            "created_at": "2026-08-01T00:00:00Z",
         },
     ]
 
@@ -396,7 +396,7 @@ def test_prediction_identity_preserves_distinct_artifacts_and_retries_in_place(
             )
         ).all()
     assert [tuple(row) for row in rows] == [
-        ("artifact-a", "artifact-a:attempt-2", 0.6),
+        ("artifact-a", "artifact-a:attempt-1", 0.5),
         ("artifact-b", "artifact-b:attempt-1", 0.5),
     ]
     db.update_predictions_for_match("fixture", 101, "HOME_TEAM")
@@ -556,6 +556,65 @@ def test_prediction_storage_rejects_blank_or_non_string_identity_without_mutatio
             text("SELECT id, artifact_id, run_id, pred_home_win FROM predictions_log")
         ).all()
     assert [tuple(row) for row in rows] == [(original_id, "artifact-a", "attempt-a", 0.5)]
+
+
+def test_prediction_rerun_preserves_first_unevaluated_forecast_payload(tmp_path: Path) -> None:
+    url = _url(tmp_path / "immutable-unevaluated.db")
+    migrate_database(url)
+    db = Database(url)
+    first = _prediction(
+        run_id="attempt-a",
+        created_at="2026-08-01T00:00:00Z",
+        features_json={"x": 1},
+    )
+    prediction_id = db.log_prediction(first)
+
+    retry_id = db.log_prediction(
+        _prediction(
+            run_id="attempt-b",
+            pred_home_win=0.2,
+            pred_draw=0.3,
+            pred_away_win=0.5,
+            created_at="2026-08-03T00:00:00Z",
+            features_json={"x": 2},
+        )
+    )
+
+    assert retry_id == prediction_id
+    with db.engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT run_id, pred_home_win, pred_draw, pred_away_win, created_at, features_json "
+                "FROM predictions_log WHERE id = :id"
+            ),
+            {"id": prediction_id},
+        ).one()
+    assert tuple(row) == (
+        "attempt-a",
+        0.5,
+        0.3,
+        0.2,
+        "2026-08-01T00:00:00Z",
+        '{"x": 1}',
+    )
+
+
+def test_match_details_keep_provider_qualified_identity(tmp_path: Path) -> None:
+    url = _url(tmp_path / "provider-details.db")
+    migrate_database(url)
+    db = Database(url)
+
+    db.insert_match_details({"source": "provider-a", "match_id": 7, "goals": [{"n": 1}]})
+    db.insert_match_details({"source": "provider-b", "match_id": 7, "goals": [{"n": 2}]})
+
+    with db.engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT source, match_id, goals FROM match_details ORDER BY source")
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("provider-a", 7, '[{"n": 1}]'),
+        ("provider-b", 7, '[{"n": 2}]'),
+    ]
 
 
 def test_prediction_rerun_cannot_rewrite_an_evaluated_forecast(tmp_path: Path) -> None:

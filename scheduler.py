@@ -90,8 +90,11 @@ def _backfill_match_details(
                 text(
                     """
                 SELECT m.match_id FROM matches m
-                LEFT JOIN match_details md ON m.match_id = md.match_id
-                WHERE m.status = 'FINISHED' AND md.match_id IS NULL
+                LEFT JOIN match_details md
+                  ON m.source = md.source AND m.match_id = md.match_id
+                WHERE m.status = 'FINISHED'
+                  AND m.source = 'football-data.org'
+                  AND md.match_id IS NULL
                 ORDER BY m.utc_date DESC LIMIT 20
                 """
                 )
@@ -103,7 +106,9 @@ def _backfill_match_details(
     failures: list[str] = []
     for match_id in rows:
         try:
-            database.insert_match_details(scraper.scrape_match_detail(match_id))
+            detail = scraper.scrape_match_detail(match_id)
+            detail["source"] = "football-data.org"
+            database.insert_match_details(detail)
             stored += 1
         except Exception:
             failures.append(str(match_id))

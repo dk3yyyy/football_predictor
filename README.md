@@ -119,11 +119,11 @@ The dataset is sorted by kickoff time and split into disjoint training, calibrat
 
 Metrics shown by the dashboard:
 
-- **Accuracy:** share of matches where the highest-probability outcome was correct. Higher is better.
+- **Selective accuracy:** share of correct predictions among rows with one unique highest-probability outcome. Probability ties are abstentions; the dashboard reports the evaluated denominator, abstention count and coverage.
 - **Log loss:** penalizes confident wrong probabilities. Lower is better.
 - **Multiclass Brier:** mean squared error across Home/Draw/Away probabilities, using the unscaled 0–2 range. Lower is better.
 - **Classwise and maximum ECE:** summary calibration error. Lower is better, but estimates from small samples are unstable and bin-dependent.
-- **Majority baseline:** always selects the most common training-window outcome.
+- **Majority baseline:** always selects the most common training-window outcome and is compared on the same non-tied holdout rows used by selective accuracy.
 - **Prior-probability baseline:** assigns the training-window class frequencies to every holdout match.
 
 Interpret model metrics beside their baselines, sample size, class support and exact holdout dates. A score above one baseline on one window is not evidence of general superiority. Live accuracy is descriptive operational monitoring and is displayed separately from the frozen holdout. The dashboard calculates rolling live results oldest to newest and discloses the sample and evaluation window.
@@ -177,10 +177,11 @@ Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally acc
 ## Scheduler
 
 ```bash
-uv run --locked python -m scheduler
+ENABLE_SCHEDULER=true SCHEDULER_RUN_ON_STARTUP=false \
+  uv run --locked python -m scheduler
 ```
 
-Jobs coalesce delayed runs, reject overlap and log partial failures. `SCHEDULER_RUN_ON_STARTUP=true` intentionally triggers an immediate live fetch. The in-memory scheduler is suitable for one preview process, not high availability.
+The explicit enable flag starts scheduled jobs without an immediate fetch. Set `SCHEDULER_RUN_ON_STARTUP=true` only when an immediate live fixture fetch is intentional and provider credentials are configured. Jobs coalesce delayed runs, reject overlap and log partial failures. The in-memory scheduler is suitable for one preview process, not high availability.
 
 ## Tests and quality gates
 
@@ -221,7 +222,7 @@ uv run --locked --extra dev pytest \
 
 Football-data.org is the main authenticated fixture/result source. Other scraper modules are experimental and may be affected by site changes, robots policies, throttling or incomplete historical coverage. The project does not bundle third-party datasets.
 
-Schema changes use explicit Alembic migrations. Before an SQLite database advances to the current `0004_backend_safety` revision, SQLite's online backup API writes `*.pre-0004_backend_safety.bak` with owner-only permissions and verifies its integrity, including committed WAL state. The suffix follows the current migration head as revisions advance. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
+Schema changes use explicit Alembic migrations. Before an SQLite database advances to the current `0005_match_detail_source` revision, SQLite's online backup API writes `*.pre-0005_match_detail_source.bak` with owner-only permissions and verifies its integrity, including committed WAL state. The suffix follows the current migration head as revisions advance. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
 
 Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=synthetic-demo-model`, `model_version=fixture-v1` and `run_kind=demo`. They are interface fixtures, not observations or model output.
 

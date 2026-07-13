@@ -36,7 +36,7 @@ def _generation_client(tmp_path: Path, calls: list[dict[str, object]]) -> TestCl
             database=_database(tmp_path),
             prediction_generator=generator,
             mutation_enabled=True,
-            mutation_api_key="secret",  # pragma: allowlist secret - test-only value
+            mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
             cors_origins=[],
         )
     )
@@ -57,7 +57,7 @@ def test_generation_accepts_exact_batch_boundaries_and_forwards_them(
     response = client.post(
         "/predictions/generate",
         params={"max_matches": value},
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 200
@@ -85,7 +85,7 @@ def test_generation_rejects_invalid_or_contradictory_inputs_before_work(
     response = client.post(
         "/predictions/generate",
         params=query,
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     _assert_query_error(response, field)
@@ -105,7 +105,7 @@ def test_generation_preserves_legacy_boolean_query_forms(
     response = client.post(
         "/predictions/generate",
         params={"preview": preview, "max_matches": "1"},
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 200

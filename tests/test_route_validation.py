@@ -40,7 +40,7 @@ def test_generation_uses_fastapi_query_validation_before_work_starts(
             database=_database(tmp_path),
             prediction_generator=generator,
             mutation_enabled=True,
-            mutation_api_key="secret",  # pragma: allowlist secret - test-only value
+            mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
             cors_origins=[],
         )
     )
@@ -48,7 +48,7 @@ def test_generation_uses_fastapi_query_validation_before_work_starts(
     response = client.post(
         "/predictions/generate",
         params=query,
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 422

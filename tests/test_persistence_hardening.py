@@ -18,7 +18,7 @@ from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import IntegrityError
 
 from db.database import Database
-from db.migrations import migrate_database
+from db.migrations import HEAD_REVISION, migrate_database
 from features.pipeline import FeaturePipeline
 from models.predict import get_predictions
 from scheduler import JobExecutionError, job_squad_stats
@@ -381,6 +381,68 @@ def test_migration_deduplicates_provider_identity_before_normalizing_sources(
     assert rows == [(2, 77, "legacy-unknown", "newer")]
 
 
+@pytest.mark.parametrize(
+    "failure_prefix",
+    [
+        "CREATE TABLE MATCH_DETAILS",
+        "INSERT OR IGNORE INTO MATCH_DETAILS",
+        "DROP TABLE MATCH_DETAILS_0004",
+    ],
+)
+def test_interrupted_match_detail_source_migration_replays_without_data_loss(
+    tmp_path: Path, failure_prefix: str
+) -> None:
+    database_path = tmp_path / f"interrupted-0005-{failure_prefix.split()[0].lower()}.db"
+    url = _url(database_path)
+    config = Config()
+    config.attributes["configure_logger"] = False
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "0004_backend_safety")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO matches (match_id, source, status) VALUES (77, 'football-data.org', 'FINISHED')"
+        )
+        connection.execute(
+            "INSERT INTO match_details (match_id, goals) VALUES (77, '[{\"minute\": 9}]')"
+        )
+
+    injected = False
+
+    def fail_at_checkpoint(
+        _connection, _cursor, statement: str, _parameters, _context, _executemany
+    ) -> None:
+        nonlocal injected
+        normalized = " ".join(statement.upper().split())
+        if not injected and normalized.startswith(failure_prefix):
+            injected = True
+            raise RuntimeError("injected 0005 interruption")
+
+    event.listen(Engine, "before_cursor_execute", fail_at_checkpoint)
+    try:
+        with pytest.raises(RuntimeError, match="injected 0005 interruption"):
+            migrate_database(url)
+    finally:
+        event.remove(Engine, "before_cursor_execute", fail_at_checkpoint)
+
+    assert injected
+    assert migrate_database(url) == HEAD_REVISION
+    with closing(sqlite3.connect(database_path)) as connection:
+        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        rows = connection.execute(
+            "SELECT id, source, match_id, goals FROM match_details"
+        ).fetchall()
+    assert revision == HEAD_REVISION
+    assert "match_details_0004" not in tables
+    assert rows == [(1, "football-data.org", 77, '[{"minute": 9}]')]
+
+
 def test_interrupted_backend_safety_migration_rolls_back_and_replays_deterministically(
     tmp_path: Path,
 ) -> None:
@@ -430,7 +492,7 @@ def test_interrupted_backend_safety_migration_rolls_back_and_replays_determinist
         event.remove(Engine, "before_cursor_execute", fail_after_deduplication_started)
 
     assert saw_normalizing_delete and injected_failure
-    backup_path = tmp_path / "interrupted-backend-safety.db.pre-0004_backend_safety.bak"
+    backup_path = tmp_path / f"interrupted-backend-safety.db.pre-{HEAD_REVISION}.bak"
     backup_digest = hashlib.sha256(backup_path.read_bytes()).hexdigest()
     assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
@@ -455,8 +517,8 @@ def test_interrupted_backend_safety_migration_rolls_back_and_replays_determinist
 
     restored_path = tmp_path / "restored-from-backup.db"
     shutil.copyfile(backup_path, restored_path)
-    assert migrate_database(url) == "0004_backend_safety"
-    assert migrate_database(_url(restored_path)) == "0004_backend_safety"
+    assert migrate_database(url) == HEAD_REVISION
+    assert migrate_database(_url(restored_path)) == HEAD_REVISION
 
     def read_final_state(path: Path) -> tuple[list[tuple], list[tuple]]:
         with closing(sqlite3.connect(path)) as connection:

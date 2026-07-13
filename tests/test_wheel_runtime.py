@@ -60,6 +60,7 @@ assert resources.files("migrations").joinpath("script.py.mako").is_file()
 assert resources.files("migrations").joinpath("versions", "0002_artifact_identity.py").is_file()
 assert resources.files("migrations").joinpath("versions", "0003_persistence_invariants.py").is_file()
 assert resources.files("migrations").joinpath("versions", "0004_backend_safety.py").is_file()
+assert resources.files("migrations").joinpath("versions", "0005_match_detail_source.py").is_file()
 revision = migrate_database("sqlite:///" + str(Path.cwd() / "wheel-smoke.db"))
 assert revision == HEAD_REVISION
 print("wheel-smoke-ok", revision)
@@ -78,6 +79,6 @@ print("wheel-smoke-ok", revision)
         text=True,
     )
 
-    assert result.stdout.strip() == "wheel-smoke-ok 0004_backend_safety"
+    assert result.stdout.strip() == "wheel-smoke-ok 0005_match_detail_source"
     assert database_path.is_file()
     assert str(ROOT) not in result.stdout + result.stderr

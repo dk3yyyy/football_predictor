@@ -96,6 +96,27 @@ def test_generation_is_disabled_by_default(tmp_path: Path) -> None:
     assert client.post("/predictions/generate", params={"max_matches": 0}).status_code == 404
 
 
+def test_generation_is_unavailable_when_enabled_with_a_weak_key(tmp_path: Path) -> None:
+    calls: list[dict[str, object]] = []
+
+    def generator(**kwargs) -> list[dict]:
+        calls.append(kwargs)
+        return []
+
+    client = _client(
+        _database(tmp_path),
+        enabled=True,
+        key="x",
+        generator=generator,
+    )
+
+    response = client.post("/predictions/generate", headers={"Authorization": "Bearer x"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Mutation endpoint is unavailable."}
+    assert calls == []
+
+
 def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) -> None:
     calls: list[dict[str, object]] = []
 
@@ -103,7 +124,12 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
         calls.append(kwargs)
         return [{"match_id": 1}]
 
-    client = _client(_database(tmp_path), enabled=True, key="preview-secret", generator=generator)
+    client = _client(
+        _database(tmp_path),
+        enabled=True,
+        key="test-preview-mutation-key-0000000001",
+        generator=generator,
+    )
 
     assert client.post("/predictions/generate").status_code == 401
     assert (
@@ -113,7 +139,8 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
         == 403
     )
     response = client.post(
-        "/predictions/generate", headers={"Authorization": "Bearer preview-secret"}
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-preview-mutation-key-0000000001"},
     )
     assert response.status_code == 200
     assert response.json() == {"status": "success", "generated_count": 1}
@@ -121,7 +148,11 @@ def test_generation_requires_bearer_key_and_accepts_correct_key(tmp_path: Path) 
 
 
 def test_generation_openapi_declares_required_bearer_authentication(tmp_path: Path) -> None:
-    schema = _client(_database(tmp_path), enabled=True, key="secret").get("/openapi.json").json()
+    schema = (
+        _client(_database(tmp_path), enabled=True, key="test-mutation-key-0000000000000001")
+        .get("/openapi.json")
+        .json()
+    )
 
     security_schemes = schema["components"]["securitySchemes"]
     assert security_schemes["MutationBearer"] == {"type": "http", "scheme": "bearer"}
@@ -135,13 +166,18 @@ def test_generation_preview_is_authorized_but_never_persists(tmp_path: Path) -> 
         calls.append(kwargs)
         return [{"match_id": 1}, {"match_id": 2}]
 
-    client = _client(_database(tmp_path), enabled=True, key="secret", generator=generator)
+    client = _client(
+        _database(tmp_path),
+        enabled=True,
+        key="test-mutation-key-0000000000000001",
+        generator=generator,
+    )
 
     unauthorized = client.post("/predictions/generate", params={"preview": True, "max_matches": 0})
     response = client.post(
         "/predictions/generate",
         params={"preview": True, "max_matches": 2},
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert unauthorized.status_code == 401
@@ -157,8 +193,13 @@ def test_generation_batch_size_is_bounded_before_work_starts(tmp_path: Path) -> 
         calls.append(kwargs)
         return []
 
-    client = _client(_database(tmp_path), enabled=True, key="secret", generator=generator)
-    headers = {"Authorization": "Bearer secret"}
+    client = _client(
+        _database(tmp_path),
+        enabled=True,
+        key="test-mutation-key-0000000000000001",
+        generator=generator,
+    )
+    headers = {"Authorization": "Bearer test-mutation-key-0000000000000001"}
 
     assert (
         client.post("/predictions/generate", params={"max_matches": 0}, headers=headers).status_code
@@ -178,13 +219,14 @@ def test_generation_rejects_overlap(tmp_path: Path) -> None:
         database=_database(tmp_path),
         prediction_generator=lambda **_kwargs: [],
         mutation_enabled=True,
-        mutation_api_key="secret",  # pragma: allowlist secret - test-only value
+        mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
         cors_origins=[],
     )
     assert app.state.generation_lock.acquire(blocking=False)
     try:
         response = TestClient(app).post(
-            "/predictions/generate", headers={"Authorization": "Bearer secret"}
+            "/predictions/generate",
+            headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
         )
     finally:
         app.state.generation_lock.release()
@@ -198,13 +240,14 @@ def test_generation_rejects_lease_held_by_another_app_instance(tmp_path: Path) -
         database=database,
         prediction_generator=lambda **_kwargs: [],
         mutation_enabled=True,
-        mutation_api_key="secret",  # pragma: allowlist secret - test-only value
+        mutation_api_key="test-mutation-key-0000000000000001",  # pragma: allowlist secret - test-only value
         cors_origins=[],
     )
     assert database.acquire_job_lease("prediction-generation", "other-process", ttl_seconds=60)
 
     response = TestClient(app).post(
-        "/predictions/generate", headers={"Authorization": "Bearer secret"}
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 409
@@ -218,12 +261,15 @@ def test_generation_returns_generic_error_and_logs_exception(tmp_path: Path, cap
     client = _client(
         _database(tmp_path),
         enabled=True,
-        key="secret",
+        key="test-mutation-key-0000000000000001",
         generator=generator,
         raise_server_exceptions=False,
     )
 
-    response = client.post("/predictions/generate", headers={"Authorization": "Bearer secret"})
+    response = client.post(
+        "/predictions/generate",
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
+    )
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Prediction generation failed."}
@@ -273,14 +319,17 @@ def test_untrusted_request_id_is_replaced_before_logging(tmp_path: Path, caplog)
     client = _client(
         _database(tmp_path),
         enabled=True,
-        key="secret",
+        key="test-mutation-key-0000000000000001",
         generator=generator,
         raise_server_exceptions=False,
     )
 
     response = client.post(
         "/predictions/generate",
-        headers={"Authorization": "Bearer secret", "X-Request-ID": sensitive_request_id},
+        headers={
+            "Authorization": "Bearer test-mutation-key-0000000000000001",
+            "X-Request-ID": sensitive_request_id,
+        },
     )
 
     request_id = response.headers["x-request-id"]

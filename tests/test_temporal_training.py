@@ -416,7 +416,10 @@ def test_metrics_abstain_on_probability_ties_instead_of_using_label_order() -> N
 
     assert metrics["abstention_count"] == 1
     assert metrics["accuracy_sample_count"] == 1
+    assert metrics["accuracy_coverage"] == pytest.approx(0.5)
     assert metrics["accuracy"] == 1.0
+    assert metrics["majority_accuracy_sample_count"] == 1
+    assert metrics["majority_accuracy"] == 0.0
 
 
 def test_metric_arithmetic_honors_bin_edges_and_fixed_classes_without_metadata() -> None:

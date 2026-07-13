@@ -107,6 +107,7 @@ def test_migration_runtime_assets_are_included_in_built_packages() -> None:
     assert migration_package.joinpath("versions", "0002_artifact_identity.py").is_file()
     assert migration_package.joinpath("versions", "0003_persistence_invariants.py").is_file()
     assert migration_package.joinpath("versions", "0004_backend_safety.py").is_file()
+    assert migration_package.joinpath("versions", "0005_match_detail_source.py").is_file()
 
 
 def test_documented_python_entry_points_are_runnable_files_or_modules() -> None:
@@ -157,6 +158,13 @@ def test_ci_actions_are_pinned_to_full_commits() -> None:
     action_refs = re.findall(r"uses:\s+([^\s]+)", workflow)
     assert action_refs
     assert all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref) for ref in action_refs)
+
+
+def test_documented_scheduler_command_is_explicitly_enabled_without_startup_fetch() -> None:
+    readme = (ROOT / "README.md").read_text()
+
+    assert "ENABLE_SCHEDULER=true SCHEDULER_RUN_ON_STARTUP=false" in readme
+    assert "only when an immediate live fixture fetch is intentional" in readme
 
 
 def test_migration_backup_documentation_tracks_dynamic_head_revision() -> None:

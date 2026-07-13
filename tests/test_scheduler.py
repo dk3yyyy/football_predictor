@@ -351,6 +351,60 @@ def test_lease_is_released_when_a_job_raises() -> None:
     assert database.released
 
 
+def test_match_detail_backfill_is_scoped_to_football_data_provider(tmp_path) -> None:
+    url = f"sqlite:///{tmp_path / 'provider-scoped-details.db'}"
+    migrate_database(url)
+    database = Database(url)
+    database.upsert_matches(
+        [
+            {
+                "match_id": 7,
+                "source": "football-data.org",
+                "status": "FINISHED",
+                "utc_date": "2026-01-02T00:00:00Z",
+            },
+            {
+                "match_id": 7,
+                "source": "other-provider",
+                "status": "FINISHED",
+                "utc_date": "2026-01-02T00:00:00Z",
+            },
+            {
+                "match_id": 8,
+                "source": "other-provider",
+                "status": "FINISHED",
+                "utc_date": "2026-01-03T00:00:00Z",
+            },
+        ]
+    )
+    database.insert_match_details({"match_id": 7, "source": "other-provider", "goals": []})
+
+    class RecordingDetailScraper:
+        def __init__(self) -> None:
+            self.calls: list[int] = []
+
+        def scrape_match_detail(self, match_id: int) -> dict:
+            self.calls.append(match_id)
+            return {"match_id": match_id, "source": "wrong-source", "goals": []}
+
+    scraper = RecordingDetailScraper()
+    stored, failures = scheduler_module._backfill_match_details(
+        database,
+        scraper,  # type: ignore[arg-type]
+    )
+
+    assert (stored, failures) == (1, ())
+    assert scraper.calls == [7]
+    with database.engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT source, match_id FROM match_details ORDER BY source")
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("football-data.org", 7),
+        ("other-provider", 7),
+    ]
+
+
 def test_result_persistence_and_reconciliation_are_atomic(tmp_path, monkeypatch) -> None:
     url = f"sqlite:///{tmp_path / 'atomic-results.db'}"
     migrate_database(url)

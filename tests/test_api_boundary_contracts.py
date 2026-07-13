@@ -23,7 +23,7 @@ def _generation_client(
     database: Database,
     generator,
     *,
-    key: str = "secret",
+    key: str = "test-mutation-key-0000000000000001",
 ) -> TestClient:
     app = create_app(
         database=database,
@@ -63,7 +63,7 @@ def test_generation_rejects_request_body_before_work_starts(tmp_path: Path) -> N
     response = client.post(
         "/predictions/generate",
         json={"preview": True},
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 422
@@ -82,7 +82,7 @@ def test_generation_rejects_unknown_query_before_work_starts(tmp_path: Path) -> 
     response = client.post(
         "/predictions/generate",
         params={"run_kind": "backtest"},
-        headers={"Authorization": "Bearer secret"},
+        headers={"Authorization": "Bearer test-mutation-key-0000000000000001"},
     )
 
     assert response.status_code == 422
