@@ -32,10 +32,12 @@ logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).resolve().parent
 MODEL_BUNDLE_PATH = MODELS_DIR / "model_bundle.joblib"
-MODEL_SCHEMA_VERSION = "2"
+MODEL_SCHEMA_VERSION = "3"
 HOLDOUT_CONTRACT_SCHEMA_VERSION = "1"
-MODEL_VERSION = "3.0.0"
+MODEL_VERSION = "3.1.0"
 RANDOM_SEED = 42
+POISSON_BLEND_WEIGHT = 0.5
+POISSON_MAX_GOALS = 10
 LABEL_ORDER = [0, 1, 2]
 LABEL_NAMES = ["AWAY", "DRAW", "HOME"]
 LABEL_MAP = {"AWAY_TEAM": 0, "DRAW": 1, "HOME_TEAM": 2}
@@ -56,6 +58,7 @@ REQUIRED_PROVENANCE_FIELDS = frozenset(
         "runtime",
         "fitted_components",
         "fitted_state_hash",
+        "probability_ensemble",
         "data_kind",
         "seed",
     }
@@ -76,6 +79,7 @@ BUILD_MANIFEST_FIELDS = (
     "runtime",
     "fitted_components",
     "fitted_state_hash",
+    "probability_ensemble",
     "data_kind",
     "seed",
 )
@@ -719,6 +723,29 @@ def _validate_string_mapping(value: object, field: str) -> dict[str, str]:
     return normalized
 
 
+def _validate_probability_ensemble(value: object) -> None:
+    required = {"strategy", "classifier_weight", "poisson_weight", "poisson_max_goals"}
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError("model bundle provenance probability_ensemble is malformed")
+    if value["strategy"] != "fixed-linear-blend":
+        raise ValueError("model bundle provenance probability_ensemble is malformed")
+    weights = (value["classifier_weight"], value["poisson_weight"])
+    if any(isinstance(weight, bool) or not isinstance(weight, (int, float)) for weight in weights):
+        raise ValueError("model bundle provenance probability_ensemble is malformed")
+    classifier_weight, poisson_weight = (float(weight) for weight in weights)
+    if (
+        not math.isfinite(classifier_weight)
+        or not math.isfinite(poisson_weight)
+        or not 0.0 <= classifier_weight <= 1.0
+        or not 0.0 <= poisson_weight <= 1.0
+        or not math.isclose(classifier_weight + poisson_weight, 1.0)
+    ):
+        raise ValueError("model bundle provenance probability_ensemble is malformed")
+    max_goals = value["poisson_max_goals"]
+    if isinstance(max_goals, bool) or not isinstance(max_goals, int) or not 1 <= max_goals <= 20:
+        raise ValueError("model bundle provenance probability_ensemble is malformed")
+
+
 def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     metadata = bundle.metadata
     if missing := REQUIRED_PROVENANCE_FIELDS - metadata.keys():
@@ -753,6 +780,7 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
     _validate_string_mapping(metadata["fitted_components"], "fitted_components")
     if re.fullmatch(r"[0-9a-f]{64}", str(metadata["fitted_state_hash"])) is None:
         raise ValueError("model bundle provenance field fitted_state_hash is malformed")
+    _validate_probability_ensemble(metadata["probability_ensemble"])
     if metadata["data_kind"] not in {"historical", "synthetic"}:
         raise ValueError("model bundle provenance field data_kind is malformed")
     if metadata["fitted_state_hash"] != _fitted_state_hash(
@@ -797,18 +825,83 @@ def _stack_features(base: pd.DataFrame, home_model: Any, away_model: Any) -> pd.
     return result
 
 
+def poisson_outcome_probabilities(
+    predicted_home_goals: Any,
+    predicted_away_goals: Any,
+    *,
+    max_goals: int = POISSON_MAX_GOALS,
+) -> np.ndarray:
+    """Convert independent Poisson goal rates to [away, draw, home] probabilities."""
+    if max_goals < 1:
+        raise ValueError("max_goals must be positive")
+    home_rates = np.asarray(predicted_home_goals, dtype=float)
+    away_rates = np.asarray(predicted_away_goals, dtype=float)
+    if home_rates.ndim != 1 or away_rates.ndim != 1 or home_rates.shape != away_rates.shape:
+        raise ValueError("home and away goal rates must be equal-length vectors")
+    if not np.isfinite(home_rates).all() or not np.isfinite(away_rates).all():
+        raise ValueError("goal rates must be finite")
+    if (home_rates < 0.0).any() or (away_rates < 0.0).any():
+        raise ValueError("goal rates cannot be negative")
+
+    probabilities: list[np.ndarray] = []
+    for home_rate, away_rate in zip(home_rates, away_rates, strict=True):
+        home_rate = float(np.clip(home_rate, 0.05, 6.0))
+        away_rate = float(np.clip(away_rate, 0.05, 6.0))
+        home_pmf = np.empty(max_goals + 1, dtype=float)
+        away_pmf = np.empty(max_goals + 1, dtype=float)
+        home_pmf[0] = math.exp(-home_rate)
+        away_pmf[0] = math.exp(-away_rate)
+        for goals in range(1, max_goals + 1):
+            home_pmf[goals] = home_pmf[goals - 1] * home_rate / goals
+            away_pmf[goals] = away_pmf[goals - 1] * away_rate / goals
+        score_matrix = np.outer(home_pmf, away_pmf)
+        row = np.array(
+            [
+                np.triu(score_matrix, k=1).sum(),
+                np.trace(score_matrix),
+                np.tril(score_matrix, k=-1).sum(),
+            ],
+            dtype=float,
+        )
+        probabilities.append(row / row.sum())
+    return np.vstack(probabilities) if probabilities else np.empty((0, len(LABEL_ORDER)))
+
+
+def blend_outcome_probabilities(
+    classifier_probabilities: Any,
+    poisson_probabilities: Any,
+    *,
+    poisson_weight: float = POISSON_BLEND_WEIGHT,
+) -> np.ndarray:
+    """Blend classifier and score-model probabilities with a fixed persisted weight."""
+    if not 0.0 <= poisson_weight <= 1.0:
+        raise ValueError("poisson_weight must be between 0 and 1")
+    classifier = np.asarray(classifier_probabilities, dtype=float)
+    score_model = np.asarray(poisson_probabilities, dtype=float)
+    if classifier.shape != score_model.shape or classifier.ndim != 2 or classifier.shape[1] != 3:
+        raise ValueError("probability matrices must have matching N x 3 shapes")
+    if not np.isfinite(classifier).all() or not np.isfinite(score_model).all():
+        raise ValueError("probability matrices must be finite")
+    blended = (1.0 - poisson_weight) * classifier + poisson_weight * score_model
+    row_sums = blended.sum(axis=1, keepdims=True)
+    if (blended < 0.0).any() or (row_sums <= 0.0).any():
+        raise ValueError("probability matrices must be non-negative with positive row sums")
+    return blended / row_sums
+
+
 def _classifier() -> Pipeline:
     estimator = XGBClassifier(
-        n_estimators=300,
-        max_depth=6,
+        n_estimators=250,
+        max_depth=3,
+        min_child_weight=5,
         learning_rate=0.03,
         objective="multi:softprob",
         eval_metric="mlogloss",
         num_class=3,
-        colsample_bytree=0.7,
-        subsample=0.7,
+        colsample_bytree=0.8,
+        subsample=0.8,
         reg_alpha=0.5,
-        reg_lambda=1.5,
+        reg_lambda=3.0,
         random_state=RANDOM_SEED,
         n_jobs=1,
         verbosity=0,
@@ -963,7 +1056,19 @@ def train_outcome_model(
     )
     uncalibrated_probabilities = base_classifier.predict_proba(test_features[outcome_features])
     calibrated_probabilities = calibrated.predict_proba(test_features[outcome_features])
-    metrics = compute_classification_metrics(y_train, y_test, calibrated_probabilities)
+    poisson_probabilities = poisson_outcome_probabilities(
+        test_features["predicted_home_goals"], test_features["predicted_away_goals"]
+    )
+    ensemble_probabilities = blend_outcome_probabilities(
+        calibrated_probabilities,
+        poisson_probabilities,
+        poisson_weight=POISSON_BLEND_WEIGHT,
+    )
+    metrics = compute_classification_metrics(y_train, y_test, ensemble_probabilities)
+    metrics["classifier_only"] = compute_classification_metrics(
+        y_train, y_test, calibrated_probabilities
+    )
+    metrics["poisson_only"] = compute_classification_metrics(y_train, y_test, poisson_probabilities)
     metrics["uncalibrated"] = compute_classification_metrics(
         y_train, y_test, uncalibrated_probabilities
     )
@@ -980,6 +1085,12 @@ def train_outcome_model(
             {"name": "base_estimator", "value": "sklearn.frozen.FrozenEstimator"},
             {"name": "method", "value": "sigmoid"},
         ],
+    }
+    probability_ensemble = {
+        "strategy": "fixed-linear-blend",
+        "classifier_weight": 1.0 - POISSON_BLEND_WEIGHT,
+        "poisson_weight": POISSON_BLEND_WEIGHT,
+        "poisson_max_goals": POISSON_MAX_GOALS,
     }
     data_coverage = _data_coverage(frame)
     training_cutoff = split.train["utc_date"].max().isoformat()
@@ -1014,6 +1125,7 @@ def train_outcome_model(
         "runtime": runtime,
         "fitted_components": fitted_components,
         "fitted_state_hash": fitted_state_hash,
+        "probability_ensemble": probability_ensemble,
         "data_kind": data_kind,
         "seed": RANDOM_SEED,
     }
@@ -1056,14 +1168,16 @@ def train_outcome_model(
         "data_coverage": data_coverage,
         "fitted_components": fitted_components,
         "fitted_state_hash": fitted_state_hash,
+        "probability_ensemble": probability_ensemble,
         "data_kind": data_kind,
         "oof_folds": fold_metadata,
         "metrics": metrics,
-        "calibration_method": "sigmoid with sklearn FrozenEstimator",
+        "calibration_method": "sigmoid with sklearn FrozenEstimator before fixed Poisson blend",
         "runtime": runtime,
         "limitations": [
             "Retrospective evaluation does not establish betting profitability.",
             "Historical xG, odds, injuries, lineups, and other snapshots are excluded without an as-of contract.",
+            "The score-probability component assumes independent Poisson home and away goals.",
         ],
     }
     bundle = ModelBundle(

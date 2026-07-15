@@ -9,7 +9,12 @@ import numpy as np
 from config.settings import MAX_PREDICTION_BATCH_SIZE
 from db.database import Database, LeaseFence
 from features.pipeline import FeaturePipeline
-from models.train import MODEL_BUNDLE_PATH, load_model_bundle
+from models.train import (
+    MODEL_BUNDLE_PATH,
+    blend_outcome_probabilities,
+    load_model_bundle,
+    poisson_outcome_probabilities,
+)
 
 logger = logging.getLogger(__name__)
 PROBABILITY_SUM_TOLERANCE = 1e-6
@@ -87,11 +92,32 @@ def get_predictions(
     X_full["predicted_goal_diff"] = pred_home - pred_away
     if list(X_full.columns) != resolved_bundle.outcome_feature_names:
         raise ValueError("stacked inference schema does not match the model bundle")
-    probabilities = _validate_probability_matrix(
+    classifier_probabilities = _validate_probability_matrix(
         resolved_bundle.outcome_model.predict_proba(X_full), len(predict_df)
     )
-
     metadata = resolved_bundle.metadata
+    ensemble = metadata.get("probability_ensemble")
+    if not isinstance(ensemble, dict):
+        raise ValueError("model bundle is missing probability ensemble metadata")
+    try:
+        poisson_weight = float(ensemble["poisson_weight"])
+        poisson_max_goals = int(ensemble["poisson_max_goals"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("model bundle probability ensemble metadata is malformed") from exc
+    score_probabilities = poisson_outcome_probabilities(
+        pred_home,
+        pred_away,
+        max_goals=poisson_max_goals,
+    )
+    probabilities = _validate_probability_matrix(
+        blend_outcome_probabilities(
+            classifier_probabilities,
+            score_probabilities,
+            poisson_weight=poisson_weight,
+        ),
+        len(predict_df),
+    )
+
     predictions = []
     for position, (_, row) in enumerate(predict_df.iterrows()):
         cutoff = row["feature_data_cutoff"]

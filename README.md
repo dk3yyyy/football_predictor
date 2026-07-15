@@ -8,6 +8,7 @@ Probabilities are uncertain estimates, not certainties or financial recommendati
 
 - Temporal feature engineering using only information available before kickoff
 - Expanding-window out-of-fold goal-model stacking
+- Fixed 50/50 blend of calibrated XGBoost and independent-Poisson score probabilities
 - Separate chronological training, calibration and test windows
 - Accuracy, log loss, unscaled multiclass Brier score and calibration error
 - Training-derived majority-class and prior-probability baselines
@@ -36,7 +37,11 @@ flowchart LR
     S[External football sources] --> M[(SQLite matches)]
     M --> F[Pre-kickoff feature pipeline]
     F --> T[Chronological train / calibrate / test]
-    T --> B[Versioned model bundle]
+    T --> C[Calibrated XGBoost classifier]
+    T --> G[Poisson goal models]
+    C --> E[Fixed probability ensemble]
+    G --> E
+    E --> B[Versioned model bundle]
     B --> P[Prediction service]
     P --> L[(Live prediction rows)]
     R[(Optional stored retrospective rows)] --> API
@@ -111,11 +116,11 @@ The training artifact records model/schema/evaluation versions, split boundaries
 
 Backtesting evaluates a model on a historical window after fitting and calibration on earlier windows. It does not prove how a future live forecast will perform. If separate retrospective tooling stores `run_kind=backtest` rows, they remain isolated for provenance; the training command itself does not create them, and the frozen bundle report is the authoritative holdout result.
 
-No genuine numeric results are published in this README because the repository does not ship a real evaluated dataset or bundle. Every reported result depends on the exact sample size, class support and evaluation window; comparisons across different windows are not like-for-like.
+The repository does not ship downloaded provider data or generated model bundles. A checked-in [six-season Premier League rolling-origin report](docs/evaluation/epl-rolling-2019-2025.md) records source URLs and hashes, exact temporal windows, machine-readable fold results and limitations. Across 1,140 untouched test matches, v2 reached 53.77% weighted accuracy versus 45.09% for the majority baseline and 56.70% for normalized Bet365 closing probabilities. It beat naive accuracy, log-loss and Brier baselines in every fold, but beat the bookmaker benchmark in none; this remains an experiment, not evidence of competitive forecasting or betting profitability.
 
 ## Evaluation method
 
-The dataset is sorted by kickoff time and split into disjoint training, calibration and test windows. Goal-model features for the classifier are generated out of fold with expanding chronological training windows. The fitted classifier is calibrated on the separate calibration window. The untouched test window is evaluated once and stored in the versioned bundle.
+The dataset is sorted by kickoff time and split into disjoint training, calibration and test windows. Goal-model features for the classifier are generated out of fold with expanding chronological training windows. The fitted classifier is calibrated on the separate calibration window. Its probabilities are blended at a fixed 50/50 weight with Home/Draw/Away probabilities derived from the fitted home and away goal rates under an independent-Poisson assumption. The untouched test window is evaluated once and stored in the versioned bundle.
 
 Metrics shown by the dashboard:
 
@@ -167,7 +172,7 @@ The API listens on `http://127.0.0.1:8000`; interactive documentation is at `htt
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl 'http://127.0.0.1:8000/predictions/upcoming?run_kind=live&limit=20'
-curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost&model_version=3.0.0&artifact_id=<bundle-build-id>'
+curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost&model_version=3.1.0&artifact_id=<bundle-build-id>'
 ```
 
 CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Enabling prediction generation requires both `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY`; callers must send it as a Bearer token.

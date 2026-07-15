@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -30,7 +31,7 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "uv run --locked python backfill.py" in readme
     assert "uv run --locked python -m models.train" in readme
     assert "uv run --locked python seed_accuracy.py" in readme
-    assert "model_version=3.0.0" in readme
+    assert "model_version=3.1.0" in readme
     assert "requires an explicit `model_version`" in readme
     assert "At least 80 finished matches" in readme
     assert "all three outcome classes" in readme
@@ -39,6 +40,24 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "training command itself does not create them" in readme
     assert "training otherwise exits unsuccessfully without creating a bundle" in readme
     assert "T --> R" not in readme
+
+
+def test_checked_in_real_data_report_is_machine_readable_and_conservatively_scoped() -> None:
+    report_path = ROOT / "docs" / "evaluation" / "epl-rolling-2019-2025.json"
+    narrative = (ROOT / "docs" / "evaluation" / "epl-rolling-2019-2025.md").read_text()
+    report = json.loads(report_path.read_text())
+    summary = report["summary"]
+
+    assert report["verdict"] == "poor"
+    assert summary["total_test_rows"] == 1140
+    assert summary["folds_beating_majority_accuracy"] == 3
+    assert summary["folds_beating_prior_log_loss"] == 3
+    assert summary["folds_beating_prior_brier"] == 3
+    assert summary["folds_beating_bookmaker_accuracy"] == 0
+    assert summary["weighted_majority_accuracy"] < summary["weighted_model_accuracy"]
+    assert summary["weighted_model_accuracy"] < summary["weighted_bookmaker_accuracy"]
+    assert "not competitive with bookmaker" in narrative.lower()
+    assert "not evidence of future accuracy or betting profitability" in narrative.lower()
 
 
 def test_authenticated_preview_uses_the_prompted_mutation_key() -> None:

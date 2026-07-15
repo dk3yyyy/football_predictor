@@ -13,6 +13,7 @@ import predict_real
 from db.database import Database
 from db.migrations import migrate_database
 from models.predict import get_predictions
+from models.train import blend_outcome_probabilities, poisson_outcome_probabilities
 
 
 class GoalModel:
@@ -51,8 +52,14 @@ class Bundle:
         "model_name": "test-model",
         "model_version": "1.0",
         "training_cutoff": "2026-01-01T00:00:00+00:00",
-        "schema_version": "2",
+        "schema_version": "3",
         "build_id": "a" * 64,
+        "probability_ensemble": {
+            "strategy": "fixed-linear-blend",
+            "classifier_weight": 1.0,
+            "poisson_weight": 0.0,
+            "poisson_max_goals": 10,
+        },
     }
 
     def validate_base_features(self, frame: pd.DataFrame) -> None:
@@ -133,6 +140,29 @@ def test_preview_generation_returns_predictions_without_writing(tmp_path: Path) 
     assert len(predictions) == 1
     with database.engine.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM predictions_log")).scalar_one() == 0
+
+
+def test_generation_serves_the_persisted_classifier_poisson_blend() -> None:
+    bundle = Bundle()
+    bundle.metadata = {
+        **Bundle.metadata,
+        "probability_ensemble": {
+            "strategy": "fixed-linear-blend",
+            "classifier_weight": 0.5,
+            "poisson_weight": 0.5,
+            "poisson_max_goals": 10,
+        },
+    }
+
+    predictions = get_predictions(bundle=bundle, pipeline=Pipeline(), persist=False)
+
+    score_probabilities = poisson_outcome_probabilities(np.array([1.5]), np.array([0.8]))
+    expected = blend_outcome_probabilities(
+        np.array([[0.2, 0.3, 0.5]]), score_probabilities, poisson_weight=0.5
+    )[0]
+    assert predictions[0]["pred_away_win"] == pytest.approx(expected[0])
+    assert predictions[0]["pred_draw"] == pytest.approx(expected[1])
+    assert predictions[0]["pred_home_win"] == pytest.approx(expected[2])
 
 
 @pytest.mark.parametrize("persist", [False, True])

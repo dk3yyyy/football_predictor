@@ -1,0 +1,298 @@
+{
+  "generated_at_utc": "2026-07-15T01:50:17.300413+00:00",
+  "protocol": "Three expanding-window season folds; one season calibration and one season untouched test per fold.",
+  "verdict": "poor",
+  "summary": {
+    "total_test_rows": 1140,
+    "weighted_model_accuracy": 0.537719298245614,
+    "weighted_majority_accuracy": 0.45087719298245615,
+    "weighted_bookmaker_accuracy": 0.5670387759637253,
+    "weighted_model_log_loss": 0.9761949375841364,
+    "weighted_prior_log_loss": 1.064903513219556,
+    "weighted_bookmaker_log_loss": 0.9487094733216311,
+    "weighted_model_brier": 0.58049781379317,
+    "weighted_prior_brier": 0.6444564673745767,
+    "weighted_bookmaker_brier": 0.5617619007628738,
+    "folds_beating_prior_log_loss": 3,
+    "folds_beating_prior_brier": 3,
+    "folds_beating_majority_accuracy": 3,
+    "folds_beating_bookmaker_log_loss": 0,
+    "folds_beating_bookmaker_brier": 0,
+    "folds_beating_bookmaker_accuracy": 0
+  },
+  "folds": [
+    {
+      "name": "test-2022-23",
+      "train_seasons": [
+        "2019-20",
+        "2020-21"
+      ],
+      "calibration_season": "2021-22",
+      "test_season": "2022-23",
+      "train_rows": 760,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2021-05-23T15:00:00+00:00",
+      "calibration_start": "2021-08-13T19:00:00+00:00",
+      "calibration_end": "2022-05-22T15:00:00+00:00",
+      "test_start": "2022-08-05T19:00:00+00:00",
+      "test_end": "2023-05-28T15:30:00+00:00",
+      "oof_fold_count": 5,
+      "model": {
+        "sample_count": 380,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "accuracy": 0.5184210526315789,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "accuracy_coverage": 1.0,
+        "log_loss": 0.9897477774588004,
+        "multiclass_brier": 0.5906511089306081,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.06633936806137473,
+            "DRAW": 0.017153332347434918,
+            "HOME": 0.08925401493982275
+          },
+          "maximum_ece": 0.08925401493982275
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4842105263157895,
+        "majority_accuracy_sample_count": 380,
+        "training_class_priors": [
+          0.3539473684210526,
+          0.23026315789473684,
+          0.41578947368421054
+        ],
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "accuracy": 0.5641711229946524,
+        "accuracy_sample_count": 374,
+        "abstention_count": 6,
+        "accuracy_coverage": 0.9842105263157894,
+        "log_loss": 0.9661582704386319,
+        "multiclass_brier": 0.573498526613398,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.04865366268807572,
+            "DRAW": 0.042296693327223425,
+            "HOME": 0.07951496036849172
+          },
+          "maximum_ece": 0.07951496036849172
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4893048128342246,
+        "majority_accuracy_sample_count": 374,
+        "training_class_priors": [
+          0.3539473684210526,
+          0.23026315789473684,
+          0.41578947368421054
+        ],
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903
+      },
+      "beats_prior_log_loss": true,
+      "beats_prior_brier": true,
+      "beats_majority_accuracy": true,
+      "beats_bookmaker_log_loss": false,
+      "beats_bookmaker_brier": false,
+      "beats_bookmaker_accuracy": false
+    },
+    {
+      "name": "test-2023-24",
+      "train_seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22"
+      ],
+      "calibration_season": "2022-23",
+      "test_season": "2023-24",
+      "train_rows": 1140,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2022-05-22T15:00:00+00:00",
+      "calibration_start": "2022-08-05T19:00:00+00:00",
+      "calibration_end": "2023-05-28T15:30:00+00:00",
+      "test_start": "2023-08-11T19:00:00+00:00",
+      "test_end": "2024-05-19T15:00:00+00:00",
+      "oof_fold_count": 5,
+      "model": {
+        "sample_count": 380,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "accuracy": 0.5736842105263158,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "accuracy_coverage": 1.0,
+        "log_loss": 0.9434288528955248,
+        "multiclass_brier": 0.5556084496238874,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.03595594428316895,
+            "DRAW": 0.02753188858651613,
+            "HOME": 0.047991955495682956
+          },
+          "maximum_ece": 0.047991955495682956
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4605263157894737,
+        "majority_accuracy_sample_count": 380,
+        "training_class_priors": [
+          0.34912280701754383,
+          0.2307017543859649,
+          0.4201754385964912
+        ],
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "accuracy": 0.5941644562334217,
+        "accuracy_sample_count": 377,
+        "abstention_count": 3,
+        "accuracy_coverage": 0.9921052631578947,
+        "log_loss": 0.9092124760895899,
+        "multiclass_brier": 0.5331233730163928,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.055267861271751394,
+            "DRAW": 0.017523898988870867,
+            "HOME": 0.042641192551106426
+          },
+          "maximum_ece": 0.055267861271751394
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4562334217506631,
+        "majority_accuracy_sample_count": 377,
+        "training_class_priors": [
+          0.34912280701754383,
+          0.2307017543859649,
+          0.4201754385964912
+        ],
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358
+      },
+      "beats_prior_log_loss": true,
+      "beats_prior_brier": true,
+      "beats_majority_accuracy": true,
+      "beats_bookmaker_log_loss": false,
+      "beats_bookmaker_brier": false,
+      "beats_bookmaker_accuracy": false
+    },
+    {
+      "name": "test-2024-25",
+      "train_seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22",
+        "2022-23"
+      ],
+      "calibration_season": "2023-24",
+      "test_season": "2024-25",
+      "train_rows": 1520,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2023-05-28T15:30:00+00:00",
+      "calibration_start": "2023-08-11T19:00:00+00:00",
+      "calibration_end": "2024-05-19T15:00:00+00:00",
+      "test_start": "2024-08-16T19:00:00+00:00",
+      "test_end": "2025-05-25T15:00:00+00:00",
+      "oof_fold_count": 5,
+      "model": {
+        "sample_count": 380,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "accuracy": 0.5210526315789473,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "accuracy_coverage": 1.0,
+        "log_loss": 0.9954081823980843,
+        "multiclass_brier": 0.5952338828250147,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.05773051645324331,
+            "DRAW": 0.030280924389081223,
+            "HOME": 0.05123911280492026
+          },
+          "maximum_ece": 0.05773051645324331
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.40789473684210525,
+        "majority_accuracy_sample_count": 380,
+        "training_class_priors": [
+          0.3335526315789474,
+          0.23026315789473684,
+          0.4361842105263158
+        ],
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "accuracy": 0.5427807486631016,
+        "accuracy_sample_count": 374,
+        "abstention_count": 6,
+        "accuracy_coverage": 0.9842105263157894,
+        "log_loss": 0.9707576734366715,
+        "multiclass_brier": 0.5786638026588309,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.04600364748738548,
+            "DRAW": 0.015101839914730934,
+            "HOME": 0.0601193659195488
+          },
+          "maximum_ece": 0.0601193659195488
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4090909090909091,
+        "majority_accuracy_sample_count": 374,
+        "training_class_priors": [
+          0.3335526315789474,
+          0.23026315789473684,
+          0.4361842105263158
+        ],
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916
+      },
+      "beats_prior_log_loss": true,
+      "beats_prior_brier": true,
+      "beats_majority_accuracy": true,
+      "beats_bookmaker_log_loss": false,
+      "beats_bookmaker_brier": false,
+      "beats_bookmaker_accuracy": false
+    }
+  ]
+}

@@ -55,8 +55,14 @@ class _Bundle:
         "model_name": "test-model",
         "model_version": "1.0",
         "training_cutoff": "2026-01-01T00:00:00+00:00",
-        "schema_version": "2",
+        "schema_version": "3",
         "build_id": "a" * 64,
+        "probability_ensemble": {
+            "strategy": "fixed-linear-blend",
+            "classifier_weight": 1.0,
+            "poisson_weight": 0.0,
+            "poisson_max_goals": 10,
+        },
     }
 
     def validate_base_features(self, frame: pd.DataFrame) -> None:

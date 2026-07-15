@@ -18,12 +18,14 @@ from models.train import (
     MODEL_FEATURES,
     MODEL_SCHEMA_VERSION,
     ModelBundle,
+    blend_outcome_probabilities,
     calibrate_prefit,
     chronological_split,
     compute_classification_metrics,
     freeze_chronological_split,
     generate_goal_oof_predictions,
     load_model_bundle,
+    poisson_outcome_probabilities,
     save_model_bundle,
     verify_model_bundle_checksum,
 )
@@ -73,6 +75,7 @@ def _provenance_build_id(metadata: dict[str, object]) -> str:
         "runtime",
         "fitted_components",
         "fitted_state_hash",
+        "probability_ensemble",
         "data_kind",
         "seed",
     )
@@ -97,8 +100,8 @@ def _valid_provenance(
     metadata: dict[str, object] = {
         "schema_version": MODEL_SCHEMA_VERSION,
         "model_name": "temporal-stacked-xgboost",
-        "model_version": "3.0.0",
-        "trainer_version": "3.0.0",
+        "model_version": "3.1.0",
+        "trainer_version": "3.1.0",
         "training_cutoff": "2024-01-31T00:00:00+00:00",
         "code_revision": "unavailable",
         "source_tree_hash": "b" * 64,
@@ -132,6 +135,12 @@ def _valid_provenance(
             "outcome_model": "sklearn.calibration.CalibratedClassifierCV",
         },
         "fitted_state_hash": train_module._fitted_state_hash(*fitted_models),
+        "probability_ensemble": {
+            "strategy": "fixed-linear-blend",
+            "classifier_weight": 0.5,
+            "poisson_weight": 0.5,
+            "poisson_max_goals": 10,
+        },
         "data_kind": "historical",
         "seed": 42,
     }
@@ -367,6 +376,31 @@ def test_calibration_does_not_refit_the_base_classifier() -> None:
     np.testing.assert_array_equal(RecordingLogisticRegression.fit_targets[0], y_train)
     np.testing.assert_array_equal(classifier.coef_, coefficients)
     assert calibrated.predict_proba(X_cal).shape == (30, 3)
+
+
+def test_poisson_outcome_probabilities_are_ordered_normalized_and_symmetric() -> None:
+    probabilities = poisson_outcome_probabilities(
+        np.array([1.4, 2.0]),
+        np.array([1.4, 0.7]),
+    )
+
+    assert probabilities.shape == (2, 3)
+    np.testing.assert_allclose(probabilities.sum(axis=1), np.ones(2))
+    assert probabilities[0, 0] == pytest.approx(probabilities[0, 2])
+    assert probabilities[1, 2] > probabilities[1, 0]
+
+
+def test_probability_blend_uses_persistable_fixed_weight_and_validates_shapes() -> None:
+    classifier = np.array([[0.2, 0.3, 0.5]])
+    score_model = np.array([[0.4, 0.2, 0.4]])
+
+    blended = blend_outcome_probabilities(classifier, score_model, poisson_weight=0.5)
+
+    np.testing.assert_allclose(blended, np.array([[0.3, 0.25, 0.45]]))
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        blend_outcome_probabilities(classifier, score_model, poisson_weight=1.1)
+    with pytest.raises(ValueError, match="matching N x 3"):
+        blend_outcome_probabilities(classifier, np.array([[0.5, 0.5]]))
 
 
 def test_metrics_include_proper_scores_calibration_and_train_only_baselines() -> None:
@@ -612,6 +646,7 @@ def test_train_outcome_model_is_oof_only_deterministic_and_serve_compatible(
         "data_coverage",
         "frozen_manifest_hash",
         "fitted_state_hash",
+        "probability_ensemble",
     } <= first.metadata.keys()
     assert len(first.metadata["build_id"]) == 64
     assert first.metadata["frozen_manifest_hash"]
@@ -731,6 +766,26 @@ def test_model_bundle_load_rejects_checksum_valid_malformed_provenance(
     save_model_bundle(bundle, artifact)
 
     with pytest.raises(ValueError, match="provenance"):
+        load_model_bundle(artifact)
+
+
+def test_model_bundle_load_rejects_malformed_probability_ensemble(tmp_path: Path) -> None:
+    metadata = _valid_provenance()
+    ensemble = cast(dict[str, object], metadata["probability_ensemble"])
+    ensemble["poisson_weight"] = 0.8
+    metadata["build_id"] = _provenance_build_id(metadata)
+    bundle = ModelBundle(
+        {},
+        {},
+        {},
+        MODEL_FEATURES,
+        cast(list[str], metadata["outcome_feature_names"]),
+        metadata,
+    )
+    artifact = tmp_path / "bad-ensemble.joblib"
+    save_model_bundle(bundle, artifact)
+
+    with pytest.raises(ValueError, match="probability_ensemble"):
         load_model_bundle(artifact)
 
 
