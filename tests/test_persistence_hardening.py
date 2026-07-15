@@ -582,5 +582,5 @@ def test_documentation_and_dependencies_match_current_contract() -> None:
     assert not any(
         dependency.startswith("lxml") for dependency in config["project"]["dependencies"]
     )
-    assert config["build-system"]["requires"] == ["setuptools==80.9.0"]
-    assert "setuptools==80.9.0" in config["project"]["optional-dependencies"]["dev"]
+    assert config["build-system"]["requires"] == ["setuptools==83.0.0"]
+    assert "setuptools==83.0.0" in config["project"]["optional-dependencies"]["dev"]
