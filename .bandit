@@ -1,0 +1,10 @@
+# B608 flags only interpolated, developer-controlled SQL fragments in this repository:
+# fixed column lists/chronology clauses and migration-local table/column allowlists.
+# Runtime values remain SQLAlchemy bind parameters. Keep this exception narrow.
+skips:
+  - B608
+exclude_dirs:
+  - tests
+  - .venv
+  - build
+  - dist

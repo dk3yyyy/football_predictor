@@ -61,9 +61,13 @@ pip-delete-this-directory.txt
 # Databases
 *.db
 *.sqlite3
+*.pre-*.bak
 
 # Models
 models/*.joblib
+models/*.manifest.json
+models/*.sha256
+models/*.holdout.json
 models/*.pkl
 models/*.pth
 models/*.h5

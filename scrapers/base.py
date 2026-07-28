@@ -93,7 +93,7 @@ class BaseScraper(ABC):
 
         if USE_PROXY and PROXY_URL:
             session.proxies = {"http": PROXY_URL, "https": PROXY_URL}
-            self.logger.info("Proxy enabled: %s", PROXY_URL)
+            self.logger.info("Proxy enabled")
 
         return session
 
@@ -131,40 +131,15 @@ class BaseScraper(ABC):
         if extra_headers:
             headers.update(extra_headers)
 
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                self.logger.debug("GET %s (attempt %d)", url, attempt)
-                response = self.session.get(
-                    url,
-                    params=params,
-                    headers=headers,
-                    timeout=REQUEST_TIMEOUT,
-                )
-                response.raise_for_status()
-                return response
-
-            except requests.exceptions.HTTPError as exc:
-                status = exc.response.status_code if exc.response else "?"
-                self.logger.warning(
-                    "HTTP %s on %s (attempt %d/%d)", status, url, attempt, MAX_RETRIES
-                )
-                if attempt == MAX_RETRIES:
-                    raise
-                backoff = RETRY_BACKOFF**attempt + random.uniform(0, 1)
-                self.logger.info("Retrying in %.1fs", backoff)
-                time.sleep(backoff)
-
-            except requests.exceptions.ConnectionError as exc:
-                self.logger.error("Connection error on %s: %s", url, exc)
-                if attempt == MAX_RETRIES:
-                    raise
-                time.sleep(RETRY_BACKOFF**attempt)
-
-            except requests.exceptions.Timeout:
-                self.logger.warning("Timeout on %s (attempt %d)", url, attempt)
-                if attempt == MAX_RETRIES:
-                    raise
-                time.sleep(RETRY_BACKOFF**attempt)
+        self.logger.debug("GET %s", url)
+        response = self.session.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        return response
 
     # ── Abstract interface ────────────────────────────────────────────────────
 

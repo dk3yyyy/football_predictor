@@ -106,7 +106,8 @@ class FBrefScraper(BaseScraper):
 
         for tr in tbody.find_all("tr"):
             # Skip separator rows (class="thead" rows inside tbody)
-            if tr.get("class") and "thead" in tr.get("class"):
+            classes = tr.get("class")
+            if classes and "thead" in classes:
                 continue
 
             cells = tr.find_all(["td", "th"])
@@ -154,12 +155,13 @@ class FBrefScraper(BaseScraper):
     def scrape_xg_stats(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         xG, xGA, npxG (non-penalty expected goals), xG per shot.
         This is the single most predictive stat category.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_id = FBREF_COMPETITIONS.get(league_key)
         if not comp_id:
             raise ScraperError(f"No FBref comp ID for league: {league_key}")
@@ -207,11 +209,12 @@ class FBrefScraper(BaseScraper):
     def scrape_possession_stats(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         Possession %, progressive passes, progressive carries, pressures.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_id = FBREF_COMPETITIONS.get(league_key)
         if not comp_id:
             raise ScraperError(f"No FBref comp ID for league: {league_key}")
@@ -243,11 +246,12 @@ class FBrefScraper(BaseScraper):
     def scrape_defensive_stats(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         Tackles, interceptions, blocks, pressures.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_id = FBREF_COMPETITIONS.get(league_key)
         if not comp_id:
             raise ScraperError(f"No FBref comp ID for league: {league_key}")
@@ -284,12 +288,13 @@ class FBrefScraper(BaseScraper):
     def scrape_all_stats(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> dict[str, list]:
         """
         Scrape all stat categories for one league.
         Returns dict keyed by category.
         """
+        season = CURRENT_SEASON if season is None else season
         logger.info("Scraping all FBref stats for %s %s", league_key, season)
         return {
             "xg": self.scrape_xg_stats(league_key, season),
@@ -322,5 +327,5 @@ class FBrefScraper(BaseScraper):
 
     # ── Required abstract ─────────────────────────────────────────────────────
 
-    def scrape(self, league_key: str = "premier_league", season: int = CURRENT_SEASON, **kwargs):
+    def scrape(self, league_key: str = "premier_league", season: int | None = None, **kwargs):
         return self.scrape_all_stats(league_key, season)

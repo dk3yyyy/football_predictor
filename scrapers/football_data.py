@@ -68,12 +68,13 @@ class FootballDataScraper(BaseScraper):
         self,
         league_key: str,
         days_ahead: int = 14,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         Fetch upcoming fixtures for a league within the next N days.
         Returns list of fixture dicts.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_code = LEAGUES.get(league_key)
         if not comp_code:
             raise ScraperError(f"No API code for league: {league_key}")
@@ -100,11 +101,12 @@ class FootballDataScraper(BaseScraper):
         self,
         league_key: str,
         days_back: int = 7,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         Fetch completed match results for the last N days.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_code = LEAGUES.get(league_key)
         if not comp_code:
             raise ScraperError(f"No API code for league: {league_key}")
@@ -161,11 +163,12 @@ class FootballDataScraper(BaseScraper):
     def scrape_standings(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         Current league table standings.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_code = LEAGUES.get(league_key)
         if not comp_code:
             raise ScraperError(f"No API code for league: {league_key}")
@@ -187,11 +190,12 @@ class FootballDataScraper(BaseScraper):
     def scrape_teams(
         self,
         league_key: str,
-        season: int = CURRENT_SEASON,
+        season: int | None = None,
     ) -> list[dict]:
         """
         All teams in a competition with squad info.
         """
+        season = CURRENT_SEASON if season is None else season
         comp_code = LEAGUES.get(league_key)
         if not comp_code:
             raise ScraperError(f"No API code for league: {league_key}")
@@ -308,6 +312,7 @@ class FootballDataScraper(BaseScraper):
 
         return {
             "match_id": match.get("id"),
+            "source": "football-data.org",
             "lineups": lineups,
             "goals": goals,
             "bookings": bookings,

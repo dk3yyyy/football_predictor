@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools==83.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "football-predictor"
 version = "2.0.0"
-description = "AI-powered football match prediction"
-requires-python = ">=3.10"
+description = "Football match outcome prediction pipeline"
+requires-python = ">=3.11,<3.15"
 dependencies = [
+    "alembic>=1.14.0",
     "requests>=2.28.0",
     "urllib3>=1.26.0",
     "pandas>=2.0.0",
@@ -16,18 +17,51 @@ dependencies = [
     "scikit-learn>=1.3.0",
     "joblib>=1.3.0",
     "beautifulsoup4>=4.12.0",
-    "lxml>=4.9.0",
     "apscheduler>=3.10.0",
     "fastapi>=0.104.0",
     "uvicorn>=0.24.0",
     "streamlit>=1.28.0",
+    "python-dotenv>=1.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "bandit>=1.9.0",
+    "detect-secrets>=1.5.0",
+    "gitpython>=3.1.55",
+    "httpx>=0.27.0",
+    "mypy>=1.15.0",
+    "pip-audit>=2.9.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.11.0",
+    "setuptools==83.0.0",
+]
+
+[tool.setuptools]
+py-modules = ["scheduler", "backfill", "seed_accuracy"]
+
 [tool.setuptools.packages.find]
-include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashboard*"]
+include = ["db*", "api*", "config*", "models*", "features*", "scrapers*", "dashboard*", "migrations*"]
 exclude = ["tests*", "*.tests"]
+
+[tool.setuptools.package-data]
+migrations = ["script.py.mako"]
 
 [tool.mypy]
 ignore_missing_imports = true
 no_implicit_optional = false
-check_untyped_defs = false
+check_untyped_defs = true
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
