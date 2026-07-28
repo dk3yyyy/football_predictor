@@ -47,8 +47,12 @@ def test_checked_in_real_data_report_is_machine_readable_and_conservatively_scop
     narrative = (ROOT / "docs" / "evaluation" / "epl-rolling-2019-2025.md").read_text()
     report = json.loads(report_path.read_text())
     summary = report["summary"]
+    sources = report["sources"]
 
     assert report["verdict"] == "poor"
+    assert len(sources) == 6
+    assert sum(source["rows"] for source in sources) == 2280
+    assert all(source["url"] in narrative for source in sources)
     assert summary["total_test_rows"] == 1140
     assert summary["folds_beating_majority_accuracy"] == 3
     assert summary["folds_beating_prior_log_loss"] == 3

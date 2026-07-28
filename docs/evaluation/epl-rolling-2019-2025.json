@@ -1,6 +1,38 @@
 {
   "generated_at_utc": "2026-07-15T01:50:17.300413+00:00",
   "protocol": "Three expanding-window season folds; one season calibration and one season untouched test per fold.",
+  "sources": [
+    {
+      "season": "2019-20",
+      "url": "https://www.football-data.co.uk/mmz4281/1920/E0.csv",
+      "rows": 380
+    },
+    {
+      "season": "2020-21",
+      "url": "https://www.football-data.co.uk/mmz4281/2021/E0.csv",
+      "rows": 380
+    },
+    {
+      "season": "2021-22",
+      "url": "https://www.football-data.co.uk/mmz4281/2122/E0.csv",
+      "rows": 380
+    },
+    {
+      "season": "2022-23",
+      "url": "https://www.football-data.co.uk/mmz4281/2223/E0.csv",
+      "rows": 380
+    },
+    {
+      "season": "2023-24",
+      "url": "https://www.football-data.co.uk/mmz4281/2324/E0.csv",
+      "rows": 380
+    },
+    {
+      "season": "2024-25",
+      "url": "https://www.football-data.co.uk/mmz4281/2425/E0.csv",
+      "rows": 380
+    }
+  ],
   "verdict": "poor",
   "summary": {
     "total_test_rows": 1140,

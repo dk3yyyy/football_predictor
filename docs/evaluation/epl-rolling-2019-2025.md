@@ -59,12 +59,12 @@ Across the three untouched test seasons, v2 beat:
 
 | Season | Source | Rows | SHA-256 |
 |---|---|---:|---|
-| 2019-20 | `https://www.football-data.co.uk/mmz4281/201920/E0.csv` | 380 | `100037618b94f94057400bb02bf6bac4ef74ddaa58cde4b38370839c39caee61` |
-| 2020-21 | `https://www.football-data.co.uk/mmz4281/202021/E0.csv` | 380 | `5afe63f69401457b8354eaacee24f9a3e520b3c3af6329564a9783e20d789c62` |
-| 2021-22 | `https://www.football-data.co.uk/mmz4281/202122/E0.csv` | 380 | `335afcbabeb2939fa10ab39ba3e8215072d0b577cb8d0705c1e44c56e934e703` |
-| 2022-23 | `https://www.football-data.co.uk/mmz4281/202223/E0.csv` | 380 | `8442792d3b614c94ea3cf381bd2736805889cc1713169035368fff19c3d02380` |
-| 2023-24 | `https://www.football-data.co.uk/mmz4281/202324/E0.csv` | 380 | `b2e057b0ed959f198b0f63d2391c01239f3608e6de5db68edab3f88e04d07ff3` |
-| 2024-25 | `https://www.football-data.co.uk/mmz4281/202425/E0.csv` | 380 | `d0c8ce4a96d886cf60cf101f570f4a3893844226f91c7bd769eb568c49edbfa4` |
+| 2019-20 | `https://www.football-data.co.uk/mmz4281/1920/E0.csv` | 380 | `100037618b94f94057400bb02bf6bac4ef74ddaa58cde4b38370839c39caee61` |
+| 2020-21 | `https://www.football-data.co.uk/mmz4281/2021/E0.csv` | 380 | `5afe63f69401457b8354eaacee24f9a3e520b3c3af6329564a9783e20d789c62` |
+| 2021-22 | `https://www.football-data.co.uk/mmz4281/2122/E0.csv` | 380 | `335afcbabeb2939fa10ab39ba3e8215072d0b577cb8d0705c1e44c56e934e703` |
+| 2022-23 | `https://www.football-data.co.uk/mmz4281/2223/E0.csv` | 380 | `8442792d3b614c94ea3cf381bd2736805889cc1713169035368fff19c3d02380` |
+| 2023-24 | `https://www.football-data.co.uk/mmz4281/2324/E0.csv` | 380 | `b2e057b0ed959f198b0f63d2391c01239f3608e6de5db68edab3f88e04d07ff3` |
+| 2024-25 | `https://www.football-data.co.uk/mmz4281/2425/E0.csv` | 380 | `d0c8ce4a96d886cf60cf101f570f4a3893844226f91c7bd769eb568c49edbfa4` |
 
 The repository intentionally does not commit downloaded provider data or generated model bundles. The machine-readable fold results are stored beside this report in `epl-rolling-2019-2025.json`.
 
