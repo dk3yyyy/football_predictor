@@ -552,6 +552,38 @@ def test_evaluation_suppresses_synthetic_bundle_metrics_with_unmistakable_warnin
     assert not any(metric.label == "Holdout sample (n)" for metric in app.metric)
 
 
+def test_dashboard_uses_match_intelligence_design_system() -> None:
+    source = Path("dashboard/app.py").read_text(encoding="utf-8")
+
+    # Product-level structure, not a recoloured default Streamlit page.
+    assert "render_page_header(" in source
+    assert "render_sidebar_brand(" in source
+    assert "match-intel-hero" in source
+    assert "fixture-shell" in source
+    assert "fixture-versus" in source
+    assert "probability-grid" in source
+    assert "overview-kpi-grid" in source
+    assert "context-chip" in source
+    assert "status-dot" in source
+
+    # A complete light-purple system with technical mono labels and visible focus.
+    assert "--canvas: #f7f7fc" in source
+    assert "--rail: #180d35" in source
+    assert "--accent: #7132f5" in source
+    assert "--cyan: #18b6c9" in source
+    assert "--mono:" in source
+    assert ".probability-cell:first-child .probability-label { color: #fff; }" in source
+    assert ":focus-visible" in source
+
+    # Responsive behavior is explicit at phone and tablet widths.
+    assert "@media (max-width: 1024px)" in source
+    assert "padding-top: 4.75rem" in source
+    assert "min-height: 2.75rem" in source
+    assert "@media (max-width: 640px)" in source
+    assert ".probability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in source
+    assert ".match-intel-hero { grid-template-columns: 1fr; }" in source
+
+
 def test_evaluation_missing_bundle_still_uses_backtest_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

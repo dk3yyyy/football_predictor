@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import html
 import logging
 import os
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -51,15 +53,153 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    [data-testid="stMetric"] {
-        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-        border-radius: .65rem;
-        padding: .85rem;
+    :root {
+        --canvas: #f7f7fc;
+        --rail: #180d35;
+        --rail-soft: #28164f;
+        --surface: #ffffff;
+        --surface-soft: #f1effb;
+        --accent: #7132f5;
+        --accent-deep: #5320c7;
+        --accent-pale: #ece6ff;
+        --cyan: #18b6c9;
+        --ink: #171321;
+        --muted: #696579;
+        --line: #e4e1ed;
+        --success: #12805c;
+        --warning: #a35f00;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
-    [data-testid="stDataFrame"] { overflow-x: auto; }
-    @media (max-width: 768px) {
+    html, body, [class*="css"] { font-family: var(--sans); }
+    .stApp {
+        background:
+            radial-gradient(circle at 94% 0%, rgba(113, 50, 245, .12), transparent 27rem),
+            linear-gradient(180deg, #fbfaff 0%, var(--canvas) 52%, #f9f8fd 100%);
+        color: var(--ink);
+    }
+    [data-testid="stHeader"] {
+        background: rgba(247, 247, 252, .78);
+        backdrop-filter: blur(18px);
+        border-bottom: 1px solid rgba(228, 225, 237, .75);
+    }
+    .block-container { max-width: 1180px; padding-top: 2rem; padding-bottom: 5rem; }
+    .main h1, .main h2, .main h3 { color: var(--ink); letter-spacing: -.035em; }
+    .main h2 { margin-top: 2.4rem; }
+    .main p { color: var(--muted); }
+    .main a { color: var(--accent-deep); }
+
+    /* Command rail */
+    [data-testid="stSidebar"] {
+        background:
+            radial-gradient(circle at 20% 0%, rgba(113, 50, 245, .72), transparent 16rem),
+            linear-gradient(180deg, var(--rail-soft), var(--rail) 72%);
+        border-right: 1px solid rgba(255,255,255,.1);
+    }
+    [data-testid="stSidebar"] > div:first-child { padding-top: 1.4rem; }
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3,
+    [data-testid="stSidebar"] p,
+    [data-testid="stSidebar"] label,
+    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #f7f3ff; }
+    .rail-brand { padding: .35rem .15rem 1.15rem; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 1rem; }
+    .rail-mark { width: 2.35rem; height: 2.35rem; display: grid; place-items: center; border-radius: .75rem; background: linear-gradient(135deg, #9f7aea, var(--accent)); box-shadow: 0 .8rem 2rem rgba(0,0,0,.25); color: white; font-weight: 800; margin-bottom: .85rem; }
+    .rail-brand h1 { margin: 0; font-size: 1.08rem; line-height: 1.15; letter-spacing: -.025em; }
+    .rail-brand p { margin: .4rem 0 0; color: #bdb2d5 !important; font: 600 .69rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .09em; }
+    [data-testid="stSidebar"] [role="radiogroup"] { gap: .28rem; }
+    [data-testid="stSidebar"] [role="radiogroup"] label {
+        min-height: 2.75rem; padding: .62rem .72rem; border-radius: .65rem;
+        transition: background-color .16s ease, transform .16s ease;
+    }
+    [data-testid="stSidebar"] [role="radiogroup"] label:hover { background: rgba(255,255,255,.08); transform: translateX(2px); }
+    [data-testid="stSidebar"] button[kind="secondary"] {
+        min-height: 2.75rem; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); border-radius: .7rem;
+    }
+    [data-testid="stSidebar"] button[kind="secondary"] p { color: #fff; font-weight: 700; }
+    [data-testid="stSidebar"] button[kind="secondary"]:hover { background: rgba(255,255,255,.17); border-color: rgba(255,255,255,.28); }
+
+    /* Product hero */
+    .match-intel-hero {
+        position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+        gap: 1.5rem; align-items: end; padding: 2rem 2.1rem; margin: .4rem 0 1.5rem;
+        background: linear-gradient(135deg, #211044 0%, #34156e 55%, #5a24c9 100%);
+        border: 1px solid rgba(255,255,255,.12); border-radius: 1.25rem;
+        box-shadow: 0 1.35rem 3.5rem rgba(43, 21, 91, .2);
+    }
+    .match-intel-hero::after { content: ""; position: absolute; width: 18rem; height: 18rem; right: -5rem; top: -9rem; border: 1px solid rgba(255,255,255,.16); border-radius: 50%; box-shadow: 0 0 0 3rem rgba(255,255,255,.035), 0 0 0 6rem rgba(255,255,255,.025); }
+    .hero-copy, .hero-status { position: relative; z-index: 1; }
+    .hero-eyebrow { color: #cdbfff; font: 700 .7rem/1.3 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    .match-intel-hero h1 { color: #fff; font-size: clamp(2rem, 4vw, 3.45rem); line-height: .98; letter-spacing: -.055em; max-width: 14ch; margin: .72rem 0 .85rem; }
+    .match-intel-hero p { color: #d9d1e9; font-size: .98rem; line-height: 1.55; max-width: 62ch; margin: 0; }
+    .hero-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; max-width: 18rem; }
+    .context-chip { display: inline-flex; align-items: center; gap: .45rem; color: #f8f6ff; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: .48rem .7rem; font: 650 .7rem/1 var(--mono); white-space: nowrap; }
+    .status-dot { width: .46rem; height: .46rem; border-radius: 50%; background: #47e1b5; box-shadow: 0 0 0 .2rem rgba(71,225,181,.14); }
+
+    /* Compact overview signals */
+    .overview-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .85rem; margin: 0 0 .85rem; }
+    .overview-kpi { min-width: 0; padding: 1rem 1.05rem; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 .6rem 1.6rem rgba(34,22,68,.055); }
+    .overview-kpi::before { content: ""; display: block; width: 2.1rem; height: .22rem; margin-bottom: .72rem; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--cyan)); }
+    .overview-kpi-label { color: var(--muted); font: 650 .67rem/1.3 var(--mono); text-transform: uppercase; letter-spacing: .07em; }
+    .overview-kpi-value { overflow-wrap: anywhere; color: var(--ink); font-size: clamp(1.5rem, 2.6vw, 2rem); font-weight: 780; line-height: 1.08; letter-spacing: -.045em; margin-top: .28rem; }
+
+    /* Native Streamlit surfaces */
+    [data-testid="stAlert"] { border-radius: .8rem; border-width: 1px; box-shadow: none; }
+    [data-testid="stMetric"] {
+        min-height: 7.6rem; padding: 1.15rem 1.1rem; background: rgba(255,255,255,.9);
+        border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 .6rem 1.6rem rgba(34,22,68,.055);
+    }
+    [data-testid="stMetric"]::before { content: ""; display: block; width: 2.1rem; height: .22rem; margin-bottom: .85rem; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--cyan)); }
+    [data-testid="stMetricLabel"] { color: var(--muted); font: 650 .69rem/1.3 var(--mono); text-transform: uppercase; letter-spacing: .07em; }
+    [data-testid="stMetricValue"] { color: var(--ink); font-weight: 750; letter-spacing: -.04em; }
+    [data-testid="stVerticalBlockBorderWrapper"] { background: transparent; border: 0; box-shadow: none; }
+    .main button[kind="secondary"] { min-height: 2.75rem; background: var(--accent); color: #fff; border: 0; border-radius: .72rem; font-weight: 700; }
+    .main button[kind="secondary"]:hover { background: var(--accent-deep); color: #fff; }
+    div[data-baseweb="select"] > div, [data-testid="stDateInput"] input { border-radius: .7rem; border-color: var(--line); }
+    div[data-baseweb="slider"] [role="slider"] { background: var(--accent); border-color: #fff; box-shadow: 0 0 0 3px rgba(113,50,245,.16); }
+    [data-testid="stDataFrame"] { overflow-x: auto; border: 1px solid var(--line); border-radius: .9rem; }
+
+    /* Match intelligence cards */
+    .fixture-shell { overflow: hidden; margin: .9rem 0; background: rgba(255,255,255,.94); border: 1px solid var(--line); border-radius: 1.05rem; box-shadow: 0 .65rem 1.8rem rgba(34,22,68,.065); }
+    .fixture-head { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 1rem; align-items: center; padding: 1.05rem 1.15rem .9rem; border-bottom: 1px solid var(--line); }
+    .fixture-kicker { color: var(--accent-deep); font: 700 .67rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .1em; }
+    .fixture-versus { color: var(--ink); font-size: 1.08rem; line-height: 1.25; font-weight: 760; letter-spacing: -.025em; margin-top: .2rem; }
+    .fixture-top-pick { text-align: right; }
+    .fixture-top-pick span { display: block; color: var(--muted); font: 650 .62rem/1.3 var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+    .fixture-top-pick strong { display: block; color: var(--accent-deep); font-size: 1.18rem; margin-top: .18rem; }
+    .probability-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .65rem; padding: 1rem 1.15rem; }
+    .probability-cell { min-width: 0; padding: .8rem .82rem; background: var(--surface-soft); border: 1px solid transparent; border-radius: .78rem; }
+    .probability-cell:first-child { background: var(--accent); }
+    .probability-label { display: block; color: var(--muted); font: 650 .62rem/1.3 var(--mono); text-transform: uppercase; letter-spacing: .075em; }
+    .probability-value { display: block; color: var(--ink); font-size: 1.22rem; font-weight: 780; letter-spacing: -.035em; margin-top: .25rem; }
+    .probability-cell:first-child .probability-label { color: #fff; }
+    .probability-cell:first-child .probability-value { color: #fff; }
+    .fixture-meta { display: flex; flex-wrap: wrap; gap: .42rem 1.2rem; padding: 0 1.15rem 1rem; color: var(--muted); font: 500 .67rem/1.45 var(--mono); }
+    .fixture-meta strong { color: #454052; font-weight: 700; }
+
+    :focus-visible { outline: 3px solid #f4b942 !important; outline-offset: 3px !important; }
+    @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+    @media (max-width: 1024px) {
+        .block-container { padding-top: 4.75rem; padding-left: 1.25rem; padding-right: 1.25rem; }
+        .match-intel-hero { grid-template-columns: 1fr; }
+        .hero-status { justify-content: flex-start; max-width: none; }
+        [data-testid="stMetric"] { min-height: 7rem; }
+    }
+    @media (max-width: 640px) {
+        .block-container { padding: 4.75rem .9rem 3.5rem; }
+        .match-intel-hero { padding: 1.45rem 1.2rem; border-radius: 1rem; }
+        .match-intel-hero h1 { font-size: 2.15rem; max-width: 11ch; }
+        .hero-status { display: grid; grid-template-columns: 1fr; width: 100%; }
+        .context-chip { white-space: normal; }
+        .overview-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+        .overview-kpi { padding: .85rem .8rem; }
+        .overview-kpi-value { font-size: 1.42rem; }
         [data-testid="column"] { min-width: 100% !important; }
-        .block-container { padding-left: 1rem; padding-right: 1rem; }
+        [data-testid="stMetric"] { min-height: 6.7rem; }
+        .fixture-head { grid-template-columns: 1fr; }
+        .fixture-top-pick { text-align: left; display: flex; align-items: baseline; gap: .55rem; }
+        .probability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .fixture-meta { display: grid; grid-template-columns: 1fr; gap: .42rem; }
     }
     </style>
     """,
@@ -129,6 +269,49 @@ def safe_data(operation, fallback):
         return fallback
 
 
+def render_sidebar_brand() -> None:
+    st.sidebar.markdown(
+        """
+        <div class="rail-brand">
+          <div class="rail-mark" aria-hidden="true">F</div>
+          <h1>Football Forecasting Lab</h1>
+          <p>Match intelligence · v1</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_page_header(
+    eyebrow: str,
+    title: str,
+    description: str,
+    scope: PredictionScope | None = None,
+    *,
+    context: str | None = None,
+) -> None:
+    run_kind = scope.run_kind.replace("_", " ").title() if scope else "Local workspace"
+    model = scope.model_version if scope else "No model selected"
+    context_label = context or run_kind
+    st.markdown(
+        f"""
+        <section class="match-intel-hero" aria-labelledby="page-title">
+          <div class="hero-copy">
+            <div class="hero-eyebrow">{html.escape(eyebrow)}</div>
+            <h1 id="page-title">{html.escape(title)}</h1>
+            <p>{html.escape(description)}</p>
+          </div>
+          <div class="hero-status" aria-label="Dashboard context">
+            <span class="context-chip"><span class="status-dot" aria-hidden="true"></span>{html.escape(context_label)}</span>
+            <span class="context-chip">Model · {html.escape(model)}</span>
+            <span class="context-chip">Pre-kickoff only</span>
+          </div>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_scope_notice(scope: PredictionScope, metrics: dict[str, Any]) -> None:
     message = scope_banner(
         scope,
@@ -142,6 +325,22 @@ def render_scope_notice(scope: PredictionScope, metrics: dict[str, Any]) -> None
         st.info(message)
     st.caption(
         f"Scope: {scope.run_kind} · Model: {scope.model_name} · Version: {scope.model_version}"
+    )
+
+
+def render_overview_kpis(cards: Sequence[tuple[str, object]]) -> None:
+    items = []
+    for label, value in cards:
+        display_value = percent(value) if label == "Live accuracy" else str(value)
+        items.append(
+            '<div class="overview-kpi">'
+            f'<div class="overview-kpi-label">{html.escape(label)}</div>'
+            f'<div class="overview-kpi-value">{html.escape(display_value)}</div>'
+            "</div>"
+        )
+    st.markdown(
+        f'<section class="overview-kpi-grid" aria-label="Forecast overview">{"".join(items)}</section>',
+        unsafe_allow_html=True,
     )
 
 
@@ -212,22 +411,35 @@ def results_table(frame: pd.DataFrame) -> list[dict[str, str]]:
 
 def render_forecasts(records: list[dict[str, str]]) -> None:
     for record in records:
-        with st.container(border=True):
-            st.markdown(f"**{record['Fixture']}**")
-            st.caption(f"{record['Kickoff (UTC)']} · Top outcome: {record['Top outcome']}")
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("Top probability", record["Top probability"])
-            col2.metric("Home", record["Home"])
-            col3.metric("Draw", record["Draw"])
-            col4.metric("Away", record["Away"])
-            st.caption(
-                "Model-estimated goals (not an exact-score forecast): "
-                f"{record['Model-estimated goals']}"
-            )
-            st.caption(
-                f"Prediction created: {record['Prediction created (UTC)']} · "
-                f"Feature data cutoff: {record['Feature cutoff (UTC)']}"
-            )
+        values = {key: html.escape(str(value)) for key, value in record.items()}
+        st.markdown(
+            f"""
+            <article class="fixture-shell">
+              <header class="fixture-head">
+                <div>
+                  <div class="fixture-kicker">{values["Kickoff (UTC)"]} · Match intelligence</div>
+                  <div class="fixture-versus">{values["Fixture"]}</div>
+                </div>
+                <div class="fixture-top-pick">
+                  <span>Model lean</span>
+                  <strong>{values["Top outcome"]}</strong>
+                </div>
+              </header>
+              <div class="probability-grid" aria-label="Outcome probabilities">
+                <div class="probability-cell"><span class="probability-label">Top probability</span><span class="probability-value">{values["Top probability"]}</span></div>
+                <div class="probability-cell"><span class="probability-label">Home</span><span class="probability-value">{values["Home"]}</span></div>
+                <div class="probability-cell"><span class="probability-label">Draw</span><span class="probability-value">{values["Draw"]}</span></div>
+                <div class="probability-cell"><span class="probability-label">Away</span><span class="probability-value">{values["Away"]}</span></div>
+              </div>
+              <footer class="fixture-meta">
+                <span><strong>xG estimate</strong> {values["Model-estimated goals"]}</span>
+                <span><strong>Created</strong> {values["Prediction created (UTC)"]}</span>
+                <span><strong>Feature cutoff</strong> {values["Feature cutoff (UTC)"]}</span>
+              </footer>
+            </article>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 def render_results(records: list[dict[str, str]]) -> None:
@@ -253,7 +465,7 @@ database_url = resolve_dashboard_database_url(
 )
 database = get_database(database_url)
 
-st.sidebar.title("Football Forecasting Lab")
+render_sidebar_brand()
 page = st.sidebar.radio(
     "Navigation",
     ["Overview", "Upcoming forecasts", "Evaluation", "Live results", "Methodology"],
@@ -296,10 +508,11 @@ else:
 st.sidebar.caption("Cached database reads expire after 5 minutes.")
 
 if page == "Overview":
-    st.title("Football forecasting, evaluated honestly")
-    st.write(
-        "Explore match-outcome probabilities and retrospective model evaluation. "
-        "This is an experimental sports-analytics project, not betting advice."
+    render_page_header(
+        "Forecast operations / Overview",
+        "Football intelligence, without the guesswork.",
+        "Inspect pre-kickoff outcome probabilities, model context and evaluation evidence in one workspace.",
+        scope,
     )
     if scope is None:
         st.subheader("Start with the offline interface demo")
@@ -310,10 +523,7 @@ if page == "Overview":
             pd.DataFrame(),
         )
         cards = overview_metric_cards(scope, metrics, upcoming_count=len(upcoming))
-        columns = st.columns(len(cards))
-        for column, (label, value) in zip(columns, cards, strict=True):
-            display_value = percent(value) if label == "Live accuracy" else value
-            column.metric(label, display_value)
+        render_overview_kpis(cards)
         if scope.run_kind == "demo":
             st.caption("Demo rows exercise the interface only; performance metrics are suppressed.")
         elif scope.run_kind == "backtest":
@@ -335,8 +545,12 @@ if page == "Overview":
     st.warning(RESPONSIBLE_USE)
 
 elif page == "Upcoming forecasts":
-    st.title("Upcoming forecasts")
-    st.write("Compare all three outcome probabilities before kickoff. Outcome styling is neutral.")
+    render_page_header(
+        "Forecast operations / Fixtures",
+        "Upcoming match intelligence.",
+        "Compare all three outcome probabilities before kickoff. Every outcome remains visually neutral.",
+        scope,
+    )
     if scope is not None:
         date_filter = st.date_input("Show fixtures from", date.today())
         frame = safe_data(
@@ -370,10 +584,11 @@ elif page == "Upcoming forecasts":
     st.warning(RESPONSIBLE_USE)
 
 elif page == "Evaluation":
-    st.title("Frozen chronological holdout")
-    st.write(
-        "The model bundle is the authoritative retrospective evaluation artifact. Stored live, "
-        "backtest and demo rows are never combined into this report."
+    render_page_header(
+        "Model assurance / Holdout",
+        "Frozen chronological evaluation.",
+        "The model bundle is the authoritative retrospective artifact; live, backtest and demo rows never enter this report.",
+        context="Backtest evidence",
     )
     try:
         from models.train import load_model_bundle
@@ -469,8 +684,12 @@ elif page == "Evaluation":
     st.warning(RESPONSIBLE_USE)
 
 elif page == "Live results":
-    st.title("Live results")
-    st.write("Operational monitoring for completed pre-kickoff forecasts.")
+    render_page_header(
+        "Forecast operations / Monitoring",
+        "Live model monitoring.",
+        "Track completed pre-kickoff forecasts without confusing operational monitoring with holdout evidence.",
+        scope,
+    )
     if scope is not None and scope.run_kind != "live":
         st.info("Select a Live monitoring context in the sidebar to view live results.")
         if scope.run_kind == "demo":
@@ -518,7 +737,13 @@ elif page == "Live results":
     st.warning(RESPONSIBLE_USE)
 
 else:
-    st.title("Methodology and limitations")
+    render_page_header(
+        "Research notes / Method",
+        "How the forecast earns trust.",
+        "A transparent view of temporal splits, calibration, data contexts and the limits of the available evidence.",
+        scope,
+        context="Methodology",
+    )
     st.markdown(
         """
         This project treats football forecasting as a temporal sports-analytics problem.
