@@ -9,6 +9,8 @@ import tomllib
 from importlib import resources
 from pathlib import Path
 
+from PIL import Image
+
 from db.migrations import migrate_database
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,7 @@ def _make_targets() -> set[str]:
 def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     readme = (ROOT / "README.md").read_text()
 
+    assert readme.startswith("# Football Forecasting Lab | Temporal ML Evaluation Pipeline")
     assert "git clone https://github.com/dk3yyyy/football_predictor.git" in readme
     assert "## Offline interface demo" in readme
     assert "## Real retrospective evaluation" in readme
@@ -82,6 +85,41 @@ def test_documented_metrics_request_is_artifact_scoped() -> None:
 
     assert "artifact_id=" in metrics_command
     assert "requires an explicit `artifact_id`" in readme
+    assert "Probability ties are abstentions" in readme
+    assert "excluded from live/API accuracy" in readme
+
+
+def test_readme_documents_complete_artifact_and_startup_contracts() -> None:
+    readme = (ROOT / "README.md").read_text()
+    api_section = readme.split("## API and dashboard usage", 1)[1].split("## Scheduler", 1)[0]
+    scheduler_section = readme.split("## Scheduler", 1)[1].split("## Tests and quality gates", 1)[0]
+
+    assert "models/model_bundle.sha256" in readme
+    assert "Runtime loading requires `model_bundle.joblib` and `model_bundle.sha256`" in readme
+    assert "It does not read the manifest or holdout JSON during normal loading" in readme
+    assert "An explicit `DATABASE_URL` always takes precedence" in readme
+    assert "make init-db" in api_section
+    assert "make init-db" in scheduler_section
+    assert "at least 32 characters" in readme
+
+
+def test_readme_documents_current_five_view_dashboard() -> None:
+    readme = (ROOT / "README.md").read_text()
+    dashboard_image = ROOT / "docs/assets/dashboard-overview.jpg"
+
+    assert "docs/assets/dashboard-overview.jpg" in readme
+    assert dashboard_image.is_file()
+    assert dashboard_image.stat().st_size > 0
+    with Image.open(dashboard_image) as image:
+        image.verify()
+    with Image.open(dashboard_image) as image:
+        assert image.format == "JPEG"
+        assert image.size == (1440, 1000)
+    for page in ("Overview", "Upcoming forecasts", "Evaluation", "Live results", "Methodology"):
+        assert f"**{page}**" in readme
+    assert "five minutes" in readme
+    assert "50 upcoming forecasts" in readme
+    assert "100 completed results" in readme
 
 
 def test_documented_make_commands_exist() -> None:
@@ -97,12 +135,17 @@ def test_documented_project_layout_paths_exist() -> None:
         "dashboard",
         "config",
         "db",
+        "docs",
         "features",
+        "migrations",
         "models",
         "scrapers",
         "tests",
         "backfill.py",
+        "scheduler.py",
         "seed_accuracy.py",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
     }
 
     assert all((ROOT / path).exists() for path in expected_paths)
@@ -185,9 +228,12 @@ def test_ci_actions_are_pinned_to_full_commits() -> None:
 
 def test_documented_scheduler_command_is_explicitly_enabled_without_startup_fetch() -> None:
     readme = (ROOT / "README.md").read_text()
+    env_example = (ROOT / ".env.example").read_text()
 
     assert "ENABLE_SCHEDULER=true SCHEDULER_RUN_ON_STARTUP=false" in readme
     assert "only when an immediate live fixture fetch is intentional" in readme
+    assert "# ENABLE_SCHEDULER=false" in env_example
+    assert "# SCHEDULER_RUN_ON_STARTUP=false" in env_example
 
 
 def test_migration_backup_documentation_tracks_dynamic_head_revision() -> None:
