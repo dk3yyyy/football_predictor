@@ -1,90 +1,158 @@
-# Football Forecasting Lab
+# Football Forecasting Lab | Temporal ML Evaluation Pipeline
 
-An experimental football forecasting and sports-analytics project. It produces Home/Draw/Away probabilities, keeps live forecasts, retrospective backtests and synthetic demo records separate, and evaluates a frozen chronological holdout with proper probabilistic scores.
+[![CI](https://github.com/dk3yyyy/football_predictor/actions/workflows/ci.yml/badge.svg)](https://github.com/dk3yyyy/football_predictor/actions/workflows/ci.yml)
+![Python 3.11–3.14](https://img.shields.io/badge/Python-3.11--3.14-3776AB?logo=python&logoColor=white)
+[![MIT licence](https://img.shields.io/github/license/dk3yyyy/football_predictor)](LICENSE)
 
-Probabilities are uncertain estimates, not certainties or financial recommendations. Retrospective performance does not establish future accuracy or suitability for real-world decisions.
+A temporal machine-learning pipeline for football forecasting and evaluation. It produces calibrated Home/Draw/Away probabilities, combines an XGBoost classifier with independent-Poisson score estimates, and keeps frozen backtests, live forecasts and synthetic interface data separate.
 
-## What is included
+**Status:** experimental research and engineering project. The forecasts are uncertain estimates, not betting advice or evidence of future profitability.
 
-- Temporal feature engineering using only information available before kickoff
-- Expanding-window out-of-fold goal-model stacking
-- Fixed 50/50 blend of calibrated XGBoost and independent-Poisson score probabilities
-- Separate chronological training, calibration and test windows
-- Accuracy, log loss, unscaled multiclass Brier score and calibration error
-- Training-derived majority-class and prior-probability baselines
-- FastAPI reads and guarded prediction generation
-- Streamlit views that keep live, backtest and synthetic demo contexts separate
-- Deterministic, credential-free synthetic data for interface testing
+[Try the offline demo](#offline-interface-demo) · [Inspect the evaluation](#verified-evaluation-snapshot) · [Understand the method](#evaluation-method) · [Run the API](#api-and-dashboard-usage) · [Contribute](CONTRIBUTING.md)
+
+![Football Forecasting Lab Overview page using the isolated synthetic demo dataset](docs/assets/dashboard-overview.jpg)
+
+The screenshot shows the credential-free synthetic demo. Its fictional teams and hand-authored probabilities exercise the interface; they are not model-performance evidence.
+
+## Verified evaluation snapshot
+
+The repository includes an auditable rolling-origin evaluation built from six Premier League seasons. Its source URLs, file hashes, temporal windows and fold outputs are checked in as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json).
+
+| Measure | Result |
+| --- | ---: |
+| Untouched chronological test matches | 1,140 |
+| Model weighted accuracy | 53.77% |
+| Training-window majority baseline | 45.09% |
+| Normalized Bet365 closing-probability benchmark | 56.70% |
+| Folds beating bookmaker accuracy | 0 of 3 |
+
+The model beat its naive accuracy, log-loss and Brier baselines in all three folds, but it did not beat the bookmaker benchmark. Model accuracy covered all 1,140 test rows; the bookmaker’s selective accuracy covered 1,125 rows (98.68%) because 15 closing-probability ties were treated as abstentions. The report is checked-in, auditable evidence; the repository does not yet provide one command that regenerates that exact football-data.co.uk benchmark end to end. The operational backfill path described below uses Football-data.org and optional FBref collection, so it is a separate data workflow.
+
+## Engineering highlights
+
+- Temporal features use only results available before each kickoff.
+- Expanding-window out-of-fold goal estimates feed the outcome classifier without in-sample stacking leakage.
+- Training, calibration and untouched test windows are chronological and non-overlapping.
+- The outcome model is calibrated before a fixed 50/50 blend with independent-Poisson score probabilities.
+- Model artifacts bind evaluation identity, data coverage, fitted state and a frozen holdout contract.
+- `live`, `backtest`, `demo` and migration-only `legacy` rows remain separate in storage and reporting.
+- FastAPI exposes bounded reads and a disabled-by-default mutation route; Streamlit presents model context and evaluation evidence.
 
 CI is configured for Python 3.11 through 3.14. The locked environment is managed with [uv](https://docs.astral.sh/uv/).
 
-## Installation
+## Contents
 
-Install a supported Python version, Git, Make and [uv](https://docs.astral.sh/uv/getting-started/installation/), then clone the repository and install the locked development environment:
+- [Offline interface demo](#offline-interface-demo)
+- [Dashboard guide](#dashboard-guide)
+- [Architecture and data boundaries](#architecture-and-data-boundaries)
+- [Real-data prerequisites](#real-data-prerequisites-and-constraints)
+- [Real retrospective evaluation](#real-retrospective-evaluation)
+- [Evaluation method](#evaluation-method)
+- [Live forecasting](#live-forecasting)
+- [API and dashboard](#api-and-dashboard-usage)
+- [Scheduler](#scheduler)
+- [Tests and quality gates](#tests-and-quality-gates)
+- [Limitations and responsible use](#known-limitations-and-responsible-use)
+
+## Offline interface demo
+
+This path needs no credentials or network access. It creates four fictional fixtures with hand-authored probabilities in `db/football_predictor_demo.db`. It does not train a model or create performance evidence.
+
+### Make
+
+Install Python `>=3.11,<3.15`, Git, Make and [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
 git clone https://github.com/dk3yyyy/football_predictor.git
 cd football_predictor
 make install
-```
-
-`make install` runs `uv sync --locked --extra dev` and creates `.venv`. Do not commit `.env`, downloaded provider data, generated SQLite databases or model artifacts.
-
-## Architecture and data boundaries
-
-```mermaid
-flowchart LR
-    S[External football sources] --> M[(SQLite matches)]
-    M --> F[Pre-kickoff feature pipeline]
-    F --> T[Chronological train / calibrate / test]
-    T --> C[Calibrated XGBoost classifier]
-    T --> G[Poisson goal models]
-    C --> E[Fixed probability ensemble]
-    G --> E
-    E --> B[Versioned model bundle]
-    B --> P[Prediction service]
-    P --> L[(Live prediction rows)]
-    R[(Optional stored retrospective rows)] --> API
-    D[Synthetic fixture generator] --> X[(Isolated demo database)]
-    L --> API[FastAPI]
-    R --> UI
-    X --> API
-    B --> UI[Streamlit evaluation]
-    L --> UI
-    X --> UI
-```
-
-`run_kind` is the storage and reporting provenance boundary: `live`, `backtest`, `demo` and migration-only `legacy` rows are never combined in dashboard metrics. The current trainer writes only versioned model artifacts; it does not create stored backtest rows. The schema retains `backtest` for separately generated retrospective records, but the bundle and its holdout contract—not those rows or prediction-log naming conventions—are the authoritative frozen evaluation artifacts.
-
-## Offline interface demo
-
-This path needs no credentials or network access. It creates four fictional fixtures with hand-authored probabilities in `db/football_predictor_demo.db` and does not train a model or create performance evidence.
-
-```bash
 make demo-data
 make run-dashboard
 ```
 
-Open the loopback-only Streamlit URL printed in the terminal. When the primary database has no prediction rows, the dashboard selects the isolated demo database and displays a persistent synthetic-data notice. Expect two scheduled fictional fixtures. Accuracy and calibration claims are suppressed in demo context.
+`make install` runs `uv sync --locked --extra dev` and creates `.venv`. Open the loopback-only Streamlit URL printed in the terminal.
 
-To choose a different demo-only file:
+### Portable uv commands
+
+On systems without Make, including Windows, run the equivalent commands directly:
+
+```bash
+git clone https://github.com/dk3yyyy/football_predictor.git
+cd football_predictor
+uv sync --locked --extra dev
+uv run --locked --extra dev python -m db.demo_data
+uv run --locked --extra dev streamlit run dashboard/app.py --server.address=127.0.0.1
+```
+
+When `DATABASE_URL` is unset and the primary database has no prediction rows, the dashboard can select the isolated demo database. **An explicit `DATABASE_URL` always takes precedence**, even when that database contains no rows. To select a different demo-only file:
 
 ```bash
 DEMO_DATABASE_URL=sqlite:////tmp/football_predictor_demo.db make demo-data
 DATABASE_URL=sqlite:////tmp/football_predictor_demo.db make run-dashboard
 ```
 
-Repeated demo loads are idempotent. They do not call football providers or write to the default primary database.
+Repeated demo loads are idempotent. They do not contact football providers or write to the default primary database. The dashboard displays a persistent synthetic-data notice and suppresses accuracy and calibration claims in demo context.
+
+## Dashboard guide
+
+The Streamlit workspace has five views:
+
+- **Overview** shows the selected data context, model identity, operational counts and the next forecasts.
+- **Upcoming forecasts** compares all three outcome probabilities and filters the loaded rows by team or minimum top-outcome probability.
+- **Evaluation** reads the frozen model bundle and presents holdout coverage, selective accuracy, log loss, multiclass Brier score, baselines and calibration evidence.
+- **Live results** monitors completed pre-kickoff forecasts separately from the frozen holdout and splits correct, incorrect and all evaluated rows.
+- **Methodology** explains temporal splits, calibration, provenance boundaries and the limits of the available evidence.
+
+Dashboard reads are cached for five minutes. “Refresh local data” clears that cache without contacting an external provider. The interface loads at most **50 upcoming forecasts** and **100 completed results** for the selected context. Demo, live and backtest scopes are never combined.
+
+## Architecture and data boundaries
+
+### Training and evaluation
+
+```mermaid
+flowchart LR
+    S[Historical source data] --> F[Pre-kickoff temporal features]
+    F --> T[Chronological training window]
+    F --> C[Separate calibration window]
+    F --> H[Untouched test window]
+    T --> X[XGBoost outcome model]
+    T --> P[Poisson goal models]
+    X --> K[Probability calibration]
+    C --> K
+    K --> E[Fixed 50/50 ensemble]
+    P --> E
+    E --> B[Versioned bundle + manifest + checksum]
+    H --> R[Frozen holdout report]
+    B --> R
+```
+
+### Runtime and provenance
+
+```mermaid
+flowchart LR
+    B[Verified model bundle] --> G[Prediction generation]
+    G --> L[(Live prediction rows)]
+    R[(Optional retrospective rows)] --> API[FastAPI]
+    L --> API
+    B --> UI[Streamlit]
+    L --> UI
+    R --> UI
+    D[Synthetic fixture generator] --> X[(Isolated demo database)]
+    X --> API
+    X --> UI
+```
+
+`run_kind` is the storage and reporting boundary. The schema retains `backtest` for separately generated retrospective records, but the trainer writes only versioned model artifacts; the training command itself does not create them. The frozen bundle and its holdout contract are the authoritative evaluation artifacts.
 
 ## Real-data prerequisites and constraints
 
-The repository includes neither a third-party dataset nor a pretrained `models/model_bundle.joblib`. Real-data commands are therefore not turnkey: they require network access, provider access and enough valid historical matches. They write to the configured database and training creates local model artifacts.
+The repository includes neither a third-party dataset nor a pretrained `models/model_bundle.joblib`. Real-data commands require network access, provider access and enough valid historical matches. They write to the configured database and create local model artifacts.
 
-- A Football-data.org API key is required. Account tier and competition coverage determine which historical seasons are available; a free key does not imply access to every configured season.
-- `backfill.py` also attempts FBref collection. That source can throttle or reject automated requests, and each failed league/season is logged and skipped, so the command can finish with partial data.
+- Football-data.org requires an API key. Account tier and competition coverage determine which seasons are available.
+- `backfill.py` also attempts FBref collection. FBref can throttle or reject automated requests; failed league/season combinations are logged and skipped, so collection may be partial.
 - Provider coverage, terms, rate limits and response formats can change. Review provider terms before collecting data.
-- Competitions and seasons come from `config/settings.py` and optional `FOOTBALL_CURRENT_SEASON` / `FOOTBALL_SEASONS` overrides.
-- The model uses results-derived, pre-kickoff temporal features. Stored xG, possession, defensive, odds, injury and lineup fields are not training features because they do not yet have a complete as-of snapshot contract.
+- Without overrides, configuration selects the current season and the previous two seasons. `FOOTBALL_SEASONS` accepts at most ten distinct season start years.
+- The model uses results-derived, pre-kickoff temporal features. Stored xG, possession, defensive, odds, injury and lineup fields are not training features because they lack a complete as-of snapshot contract.
 
 Configure a local environment without committing secrets:
 
@@ -93,11 +161,11 @@ cp .env.example .env
 # Set FOOTBALL_DATA_API_KEY in .env, then review season and database settings.
 ```
 
-The default database is `db/football_predictor.db`. Set `DATABASE_URL` to an absolute SQLite URL if isolation is required. Never put a real API key in a tracked file.
+The default database is `db/football_predictor.db`. Set `DATABASE_URL` to an absolute SQLite URL when isolation is required. Do not commit `.env`, provider data, generated databases or model artifacts.
 
 ## Real retrospective evaluation
 
-Apply the schema, load history, train a frozen chronological holdout, and print its report:
+Apply the schema, load history, train a frozen chronological holdout and print its report:
 
 ```bash
 make init-db
@@ -106,42 +174,52 @@ uv run --locked python -m models.train
 uv run --locked python seed_accuracy.py
 ```
 
-Inspect the backfill logs and database coverage before training; `backfill.py` catches per-source failures and partial collection is possible. At least 80 finished matches are required; training otherwise exits unsuccessfully without creating a bundle. The chronological calibration window must contain all three outcome classes. Other data-shape or split failures also stop training rather than producing a misleading artifact.
+Inspect collection logs and database coverage before training. At least 80 finished matches are required; training otherwise exits unsuccessfully without creating a bundle. The chronological calibration window must contain all three outcome classes. Invalid data shapes or split boundaries also stop training rather than producing a misleading artifact.
 
-`models.train` freezes the first evaluation split in `models/model_bundle.holdout.json`, then writes `models/model_bundle.joblib` and `models/model_bundle.manifest.json` after successful training. The holdout contract records explicit train, calibration and test row-key manifests, chronological boundaries, and content hashes. Later rows after the frozen test window do not silently move the evaluation set; missing, changed or newly inserted historical rows fail closed. Creating a different holdout requires an intentional new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version, so a rotated evaluation cannot share live prediction identity with the previous artifact; the trainer software version is recorded separately. `seed_accuracy.py` requires the bundle, prints its frozen holdout report, and does not insert retrospective rows into live logs. If no bundle exists, it exits with an instruction to train first.
+Successful training writes four files:
 
-The training artifact records model/schema/evaluation versions, split boundaries and counts, holdout row-key and content hashes, label order, scores, baselines, calibration method and limitations. The current trainer binds source, competition and season coverage into bundle metadata. The dashboard renders that verified coverage and reports `Coverage metadata unavailable` only for older or incomplete artifacts rather than inferring it.
+```text
+models/model_bundle.holdout.json   auditable frozen train/calibration/test identity
+models/model_bundle.joblib         fitted estimators and embedded metadata; required at runtime
+models/model_bundle.manifest.json  human-readable artifact metadata and fitted-state identity
+models/model_bundle.sha256         required runtime checksum sidecar
+```
+
+Runtime loading requires `model_bundle.joblib` and `model_bundle.sha256`; keep them together. Preserve all four files when sharing or archiving the evaluation so its separate holdout contract and readable manifest remain auditable. The current loader verifies the bundle checksum, then validates provenance, data coverage and fitted-state identity embedded in the bundle. It does not read the manifest or holdout JSON during normal loading. A missing bundle or checksum, checksum mismatch, or invalid embedded metadata fails closed; the dashboard reports that no evaluated model bundle is available rather than inventing coverage. Training binds source, competition and season coverage into bundle metadata. The helper label `Coverage metadata unavailable` is retained for compatibility with explicitly supplied report dictionaries, but it is not the normal loader path for a current bundle missing required provenance.
+
+The holdout contract stores row-key manifests, chronological boundaries and content hashes. Later rows after the test window do not silently move the evaluation set. Missing, changed or newly inserted historical rows fail closed. Creating another holdout requires a new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version; the trainer software version is recorded separately.
+
+`seed_accuracy.py` requires the complete verified bundle, prints its frozen holdout report and does not insert retrospective rows into live logs. The checked-in rolling report’s “v2” label names that report configuration; generated bundles currently default to evaluation/model version `3.1.0`. They are different identifiers.
 
 ### Backtesting is not live forecasting
 
-Backtesting evaluates a model on a historical window after fitting and calibration on earlier windows. It does not prove how a future live forecast will perform. If separate retrospective tooling stores `run_kind=backtest` rows, they remain isolated for provenance; the training command itself does not create them, and the frozen bundle report is the authoritative holdout result.
-
-The repository does not ship downloaded provider data or generated model bundles. A checked-in [six-season Premier League rolling-origin report](docs/evaluation/epl-rolling-2019-2025.md) records source URLs and hashes, exact temporal windows, machine-readable fold results and limitations. Across 1,140 untouched test matches, v2 reached 53.77% weighted accuracy versus 45.09% for the majority baseline and 56.70% for normalized Bet365 closing probabilities. It beat naive accuracy, log-loss and Brier baselines in every fold, but beat the bookmaker benchmark in none; this remains an experiment, not evidence of competitive forecasting or betting profitability.
+Backtesting evaluates a model on historical matches after fitting and calibration on earlier windows. It does not prove how future live forecasts will perform. Separately generated `run_kind=backtest` rows remain isolated for provenance, and the frozen bundle report remains the authoritative holdout result.
 
 ## Evaluation method
 
-The dataset is sorted by kickoff time and split into disjoint training, calibration and test windows. Goal-model features for the classifier are generated out of fold with expanding chronological training windows. The fitted classifier is calibrated on the separate calibration window. Its probabilities are blended at a fixed 50/50 weight with Home/Draw/Away probabilities derived from the fitted home and away goal rates under an independent-Poisson assumption. The untouched test window is evaluated once and stored in the versioned bundle.
+The dataset is ordered by kickoff time and split into disjoint training, calibration and test windows. Goal-model features for the classifier are generated out of fold with expanding chronological training windows. The fitted classifier is calibrated on the separate calibration window. Its probabilities are blended at a fixed 50/50 weight with Home/Draw/Away probabilities derived from fitted home and away goal rates under an independent-Poisson assumption. The untouched test window is evaluated once and stored in the versioned bundle.
 
-Metrics shown by the dashboard:
-
-- **Selective accuracy:** share of correct predictions among rows with one unique highest-probability outcome. Probability ties are abstentions; the dashboard reports the evaluated denominator, abstention count and coverage.
+- **Selective accuracy:** correct predictions among rows with one unique highest-probability outcome. Probability ties are abstentions; the report shows the evaluated denominator, abstention count and coverage.
 - **Log loss:** penalizes confident wrong probabilities. Lower is better.
-- **Multiclass Brier:** mean squared error across Home/Draw/Away probabilities, using the unscaled 0–2 range. Lower is better.
-- **Classwise and maximum ECE:** summary calibration error. Lower is better, but estimates from small samples are unstable and bin-dependent.
-- **Majority baseline:** always selects the most common training-window outcome and is compared on the same non-tied holdout rows used by selective accuracy.
+- **Multiclass Brier:** mean squared error across Home/Draw/Away probabilities on the unscaled 0–2 range. Lower is better.
+- **Classwise and maximum ECE:** calibration summaries. They are unstable on small samples and depend on binning.
+- **Majority baseline:** selects the most common training-window outcome and uses the same non-tied holdout subset as selective accuracy.
 - **Prior-probability baseline:** assigns the training-window class frequencies to every holdout match.
 
-Interpret model metrics beside their baselines, sample size, class support and exact holdout dates. A score above one baseline on one window is not evidence of general superiority. Live accuracy is descriptive operational monitoring and is displayed separately from the frozen holdout. The dashboard calculates rolling live results oldest to newest and discloses the sample and evaluation window.
+Read scores beside their baselines, sample size, class support and holdout dates. Live accuracy is operational monitoring, not the frozen evaluation.
 
 ## Live forecasting
 
-Live generation is a separate workflow. It requires a successfully trained model bundle plus scheduled fixtures and earlier finished matches in the configured database. It always writes or previews `run_kind=live`; it does not recreate the frozen backtest. Persisted live rows require valid UTC creation and kickoff timestamps with creation strictly before kickoff. Storage derives correctness from recorded probabilities and the actual outcome, while API and dashboard reporting exclude older invalid live rows that bypassed this contract.
+Live generation requires a verified model bundle, upcoming fixtures and earlier finished matches in the configured database. It writes or previews `run_kind=live`; it does not recreate the frozen backtest. Persisted rows require valid UTC creation and kickoff timestamps with creation strictly before kickoff.
 
-Set `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY` in the untracked `.env` file. Start the API in one terminal, then use authenticated preview mode from another terminal; preview runs inference without writing prediction rows:
+Set `ENABLE_MUTATION_ENDPOINTS=true` and a random `MUTATION_API_KEY` of **at least 32 characters** in the untracked `.env` file. Initialize the database and start the API:
 
 ```bash
+make init-db
 make run-api
 ```
+
+From another terminal, authenticated preview mode runs inference without writing prediction rows:
 
 ```bash
 read -rsp 'Mutation key: ' MUTATION_KEY; echo
@@ -150,23 +228,24 @@ curl -X POST \
   'http://127.0.0.1:8000/predictions/generate?preview=true&max_matches=10'
 ```
 
-This preview can legitimately return `generated_count: 0` when the bundle or upcoming fixtures are absent. Persistent generation uses `preview=false` and should only be enabled after checking the database, model identity and destination. Generation is synchronous, single-instance and capped at 100 matches.
+Preview can legitimately return `generated_count: 0` when the bundle or upcoming fixtures are absent. Persistent generation uses `preview=false` and should be enabled only after checking the database, model identity and destination. Generation is synchronous, guarded against overlap and capped at 100 matches.
 
 ## API and dashboard usage
 
-Start the dashboard:
+A fresh database must be migrated before API readiness checks, generation or scheduler leases can work:
+
+```bash
+make init-db
+make run-api
+```
+
+In another terminal, start the dashboard:
 
 ```bash
 make run-dashboard
 ```
 
-Start the API:
-
-```bash
-make run-api
-```
-
-The API listens on `http://127.0.0.1:8000`; interactive documentation is at `http://127.0.0.1:8000/docs` while the server is running. Useful read-only endpoints are:
+The API listens on `http://127.0.0.1:8000`; interactive documentation is at `http://127.0.0.1:8000/docs`.
 
 ```bash
 curl http://127.0.0.1:8000/health
@@ -175,18 +254,31 @@ curl 'http://127.0.0.1:8000/predictions/upcoming?run_kind=live&limit=20'
 curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost&model_version=3.1.0&artifact_id=<bundle-build-id>'
 ```
 
-CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Enabling prediction generation requires both `ENABLE_MUTATION_ENDPOINTS=true` and a long random `MUTATION_API_KEY`; callers must send it as a Bearer token.
+CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Mutation access requires the enable flag, a key of at least 32 characters and a matching Bearer token.
 
-Upcoming reads expose `live` or `demo`. The `/metrics` endpoint additionally accepts `backtest`, requires an explicit `model_version`, and requires an explicit `artifact_id`, so it reports evaluated count, correct count and accuracy for one immutable model artifact and run kind at a time. Only non-demo live/backtest rows with complete outcomes are evaluated; demo requests return provenance and a non-performance notice without synthetic accuracy. Proper probabilistic metrics come from the frozen bundle and dashboard Evaluation page. `legacy` remains migration-only. API validation rejects unknown fields, unsupported run kinds and oversized requests.
+Upcoming reads expose `live` or `demo`. `/metrics` also accepts `backtest`, requires an explicit `model_version`, and requires an explicit `artifact_id`. It returns evaluated count, correct count and accuracy for one immutable artifact and run kind. Probability ties are abstentions and are **excluded from live/API accuracy**, so the evaluated count can be smaller than the number of completed rows. Demo requests return provenance and a non-performance notice. Probabilistic scores come from the frozen bundle and the dashboard’s Evaluation page; `legacy` remains migration-only.
 
 ## Scheduler
 
+Migrate the database before starting the scheduler:
+
 ```bash
+make init-db
 ENABLE_SCHEDULER=true SCHEDULER_RUN_ON_STARTUP=false \
   uv run --locked python -m scheduler
 ```
 
-The explicit enable flag starts scheduled jobs without an immediate fetch. Set `SCHEDULER_RUN_ON_STARTUP=true` only when an immediate live fixture fetch is intentional and provider credentials are configured. Jobs coalesce delayed runs, reject overlap and log partial failures. The in-memory scheduler is suitable for one preview process, not high availability.
+The explicit enable flag starts scheduled jobs without an immediate fetch. Set `SCHEDULER_RUN_ON_STARTUP=true` only when an immediate live fixture fetch is intentional and credentials are configured.
+
+| Job | UTC schedule |
+| --- | --- |
+| Fixtures | Daily at 02:00 |
+| Results | Daily at 04:00 |
+| Squad statistics | Mondays at 06:00 |
+| Injuries | Daily at 08:00 |
+| Odds | Daily at 10:00 |
+
+APScheduler holds the in-process schedule. Database-backed owner leases prevent overlapping work across enabled instances. Delayed runs coalesce, provider failures remain observable as failed jobs, and partial source failures are logged. This is not a high-availability scheduler.
 
 ## Tests and quality gates
 
@@ -196,71 +288,62 @@ The pytest suite is offline and needs no provider credentials:
 make test
 ```
 
-Run individual and aggregate quality gates with:
+Run all canonical checks with:
 
 ```bash
-make lint
-make format-check
-make type
-make coverage
-make security
 make check
 ```
 
-`make check` verifies the lockfile, Ruff lint/format and mypy over every tracked Python file, coverage across the API, dashboard, scheduler, migrations, model training/serving and supporting packages with a 69% minimum, installed-package consistency, dependency advisories and tracked-file secret scanning. `make security` and therefore `make check` may need network access for current advisory data. GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14.
+`make check` verifies the lockfile, Ruff lint and formatting, mypy over every tracked Python file, and coverage across the API, dashboard, scheduler, migrations, model code and supporting packages with a 69% minimum. It also checks installed-package consistency, dependency advisories, and scans tracked plus unignored untracked files for secrets. Security checks may need network access for current advisory data.
 
-Focused dashboard and documentation contracts:
+Focused documentation and dashboard contracts:
 
 ```bash
 uv run --locked --extra dev pytest tests/test_dashboard.py tests/test_documentation.py -q
 ```
 
-Focused scheduler, database and synthetic-data contracts:
+GitHub Actions runs the quality suite on Python 3.11, 3.12, 3.13 and 3.14, plus a separate security job.
 
-```bash
-uv run --locked --extra dev pytest \
-  tests/test_scheduler.py tests/test_settings.py tests/test_database.py \
-  tests/test_demo_safety_contracts.py -q
-```
+## Data access, migrations and provenance
 
-## Data access and provenance
+Football-data.org is the main authenticated fixture/result source. Other adapters are experimental and may be affected by site changes, robots policies, throttling or incomplete coverage. The project does not bundle third-party datasets.
 
-Football-data.org is the main authenticated fixture/result source. Other scraper modules are experimental and may be affected by site changes, robots policies, throttling or incomplete historical coverage. The project does not bundle third-party datasets.
-
-Schema changes use explicit Alembic migrations. Before an SQLite database advances to the current `0005_match_detail_source` revision, SQLite's online backup API writes `*.pre-0005_match_detail_source.bak` with owner-only permissions and verifies its integrity, including committed WAL state. The suffix follows the current migration head as revisions advance. Destructive downgrade is disabled; stop application writers and restore that backup to roll back. Importing the API, database or scheduler does not create tables.
+Schema changes use Alembic migrations. Before SQLite advances to the current `0005_match_detail_source` revision, the online backup API writes `*.pre-0005_match_detail_source.bak` with owner-only permissions and verifies its integrity, including committed WAL state. Destructive downgrade is disabled; stop writers and restore the backup to roll back. Importing the API, database or scheduler does not create tables.
 
 Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=synthetic-demo-model`, `model_version=fixture-v1` and `run_kind=demo`. They are interface fixtures, not observations or model output.
 
 ## Known limitations and responsible use
 
-- Football outcomes are noisy and affected by information absent from this feature set.
-- Provider availability, league coverage and historical completeness vary.
-- Calibration and classwise metrics are unstable on small holdouts.
-- A historical holdout can still become stale under distribution shift.
-- Live accuracy alone does not measure probability quality.
-- The API `/metrics` route does not expose log loss, Brier score, calibration error or evaluation dates.
-- Current model bundles record source, competition and season coverage; older or incomplete artifacts remain explicitly unavailable.
+- Football outcomes depend on information absent from this feature set.
+- Provider availability, coverage and historical completeness vary.
+- Calibration estimates are unstable on small holdouts.
+- Historical results can become stale under distribution shift.
+- Live accuracy alone does not measure probability quality, and the API does not expose log loss, Brier score, calibration error or evaluation dates.
 - Expected goals are model estimates, not exact-score forecasts.
-- The scheduler is disabled unless `ENABLE_SCHEDULER=true`; enabled instances coordinate jobs through expiring database-backed owner leases.
-- Live feature reconstruction currently fails closed above 5,000 finished matches until a persisted temporal-state design is added.
+- The scheduler is disabled unless `ENABLE_SCHEDULER=true`.
+- Live feature reconstruction fails closed above 5,000 finished matches until temporal state is persisted.
 
-
-Use the project for learning, reproducible forecasting experiments and sports analytics. Do not treat its output as a guarantee, financial recommendation, safety-critical signal or substitute for independent judgment. Verify data provenance, model version, sample size and evaluation window before communicating any result.
+Use this repository for learning, reproducible forecasting experiments and sports analytics. Do not treat its output as a guarantee, financial recommendation, safety-critical signal or substitute for independent judgment. Check data provenance, model identity, sample size and evaluation dates before communicating a result.
 
 ## Project layout
 
 ```text
-api/            FastAPI application and request validation
-dashboard/      Streamlit UI and testable query/presentation helpers
-config/         Runtime settings and fixed safety limits
-db/             SQLAlchemy schema, migrations and synthetic demo loader
-features/       Temporal feature engineering
-models/         Training, bundle persistence and inference
-scrapers/       External data adapters
-tests/          Offline unit and integration tests
-backfill.py     Historical loading entry point
+api/              FastAPI application and request validation
+dashboard/        Streamlit pages and presentation helpers
+config/           Runtime settings and safety limits
+db/               SQLAlchemy persistence and synthetic demo loader
+docs/             Checked-in evaluation evidence and visual assets
+features/         Temporal feature engineering
+migrations/       Alembic environment and revision files
+models/           Training, artifact persistence and inference
+scrapers/         External data adapters
+tests/            Offline unit and integration tests
+backfill.py       Historical loading entry point
+scheduler.py      Scheduled collection and lease coordination
 seed_accuracy.py  Read-only frozen holdout report
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and [SECURITY.md](SECURITY.md) for vulnerability reporting. The `predict_*`, `suggest_bets.py` and `scratch/` utilities are not the canonical documented entry points; use the workflows above when evaluating or operating the current system.
 
 ## License
 
