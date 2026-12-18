@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import pickle
 import platform
 import re
 import subprocess
@@ -828,7 +829,15 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
 def load_model_bundle(path: str | Path = MODEL_BUNDLE_PATH) -> ModelBundle:
     artifact = Path(path)
     verify_model_bundle_checksum(artifact)
-    bundle = joblib.load(artifact)
+    try:
+        bundle = joblib.load(artifact)
+    except (AttributeError, ImportError, EOFError, pickle.UnpicklingError) as exc:
+        # Bundles saved by `python -m models.train` before trainer 4.0.0 reference
+        # `__main__.ModelBundle`; artifacts from removed code paths cannot be imported.
+        raise ValueError(
+            "model bundle could not be deserialized by this version of the code; "
+            "retrain it with `python -m models.train`"
+        ) from exc
     if not isinstance(bundle, ModelBundle):
         raise ValueError("artifact is not a compatible ModelBundle")
     if bundle.metadata.get("schema_version") != MODEL_SCHEMA_VERSION:

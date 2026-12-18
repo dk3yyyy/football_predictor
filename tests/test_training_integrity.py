@@ -319,3 +319,29 @@ def test_cli_entry_point_delegates_to_the_importable_module(monkeypatch) -> None
 
     assert exit_info.value.code == 0
     assert calls == ["models.train"]
+
+
+def test_legacy_main_pickled_bundle_fails_closed_with_retrain_message(tmp_path) -> None:
+    """Bundles saved by the old CLI reference `__main__.ModelBundle`; loading must not crash."""
+    import hashlib
+    import sys
+
+    from models.train import load_model_bundle
+
+    class LegacyModelBundle:
+        pass
+
+    main_module = sys.modules["__main__"]
+    LegacyModelBundle.__module__ = "__main__"
+    LegacyModelBundle.__qualname__ = "LegacyModelBundle"
+    setattr(main_module, "LegacyModelBundle", LegacyModelBundle)
+    artifact = tmp_path / "model_bundle.joblib"
+    try:
+        joblib.dump(LegacyModelBundle(), artifact)
+    finally:
+        delattr(main_module, "LegacyModelBundle")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    artifact.with_suffix(".sha256").write_text(f"{digest}  {artifact.name}\n")
+
+    with pytest.raises(ValueError, match="retrain it with `python -m models.train`"):
+        load_model_bundle(artifact)
