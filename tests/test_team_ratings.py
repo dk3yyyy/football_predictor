@@ -221,3 +221,89 @@ def test_rating_config_is_serializable_for_bundle_metadata() -> None:
 
     assert parameters["promoted_rate_penalty"] == pytest.approx(0.30)
     assert all(isinstance(value, float) for value in parameters.values())
+
+
+def _features_by_fixture(rows: list[dict[str, object]]) -> pd.DataFrame:
+    result = _pipeline().compute_team_ratings(pd.DataFrame(rows))
+    keyed = result.set_index(["utc_date", "home_team_name", "away_team_name"])
+    return keyed[RATING_FEATURES].sort_index()
+
+
+def _with_match_ids(rows: list[dict[str, object]], order: list[int]) -> list[dict[str, object]]:
+    """Same matches, different match ids: canonical row order inside a kickoff follows ids."""
+    relabelled = [dict(row) for row in rows]
+    for new_id, index in enumerate(order, start=1):
+        relabelled[index]["match_id"] = new_id
+    return relabelled
+
+
+def test_same_kickoff_entries_do_not_depend_on_row_order() -> None:
+    """Two promoted teams and four season-break regressions share one kickoff."""
+    established = ["Alpha", "Bravo", "Charlie", "Delta"]
+    rows = _season("2022-06-01T14:00:00", first_id=1, teams=established)
+    rows += _season("2023-01-01T14:00:00", first_id=50, teams=established)
+    opener = "2023-08-01T14:00:00"
+    rows += [
+        _match(100, opener, "Echo", "Alpha", 1, 2),
+        _match(101, opener, "Foxtrot", "Bravo", 0, 0),
+        _match(102, opener, "Charlie", "Delta", 3, 1),
+    ]
+    rows += _season(
+        "2023-08-15T14:00:00", first_id=200, teams=["Alpha", "Bravo", "Charlie", "Echo", "Foxtrot"]
+    )
+    forward = _features_by_fixture(_with_match_ids(rows, list(range(len(rows)))))
+    backward = _features_by_fixture(_with_match_ids(rows, list(reversed(range(len(rows))))))
+
+    pd.testing.assert_frame_equal(forward, backward, check_exact=True)
+
+
+def _round_robin_rounds(teams: list[str]) -> list[list[tuple[str, str]]]:
+    """Disjoint pairings per round (circle method) for an even number of teams."""
+    rotation = list(teams)
+    rounds: list[list[tuple[str, str]]] = []
+    for round_index in range(len(rotation) - 1):
+        pairs = []
+        for slot in range(len(rotation) // 2):
+            home, away = rotation[slot], rotation[-1 - slot]
+            if (round_index + slot) % 2:
+                home, away = away, home
+            pairs.append((home, away))
+        rounds.append(pairs)
+        rotation = [rotation[0], rotation[-1], *rotation[1:-1]]
+    return rounds
+
+
+def test_ratings_are_invariant_to_random_permutations_of_match_ids() -> None:
+    rng = np.random.default_rng(11)
+    teams = [f"Team {index}" for index in range(8)]
+    rows: list[dict[str, object]] = []
+    match_id = 1
+
+    def add_season(start: str, season_teams: list[str], *, rounds: int = 10) -> None:
+        nonlocal match_id
+        schedule = _round_robin_rounds(season_teams)
+        kickoff = pd.Timestamp(start, tz="UTC")
+        for round_index in range(rounds):
+            for home, away in schedule[round_index % len(schedule)]:
+                rows.append(
+                    _match(
+                        match_id,
+                        kickoff.isoformat(),
+                        home,
+                        away,
+                        int(rng.poisson(1.5)),
+                        int(rng.poisson(1.1)),
+                    )
+                )
+                match_id += 1
+            kickoff += pd.Timedelta(days=7)
+
+    add_season("2022-08-06", teams[:6])
+    add_season("2023-03-04", teams[:6])
+    add_season("2023-08-05", teams[2:])
+    add_season("2024-08-03", teams)
+
+    reference = _features_by_fixture(rows)
+    for _ in range(3):
+        shuffled = _features_by_fixture(_with_match_ids(rows, list(rng.permutation(len(rows)))))
+        pd.testing.assert_frame_equal(reference, shuffled, check_exact=True)

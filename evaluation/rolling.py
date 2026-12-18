@@ -48,6 +48,42 @@ from models.train import (
 logger = logging.getLogger(__name__)
 BOOKMAKER_COLUMNS = ["bookmaker_away", "bookmaker_draw", "bookmaker_home"]
 SUMMARY_METRICS = ("accuracy", "log_loss", "multiclass_brier")
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 20261218
+PROBABILITY_FLOOR = 1e-15
+
+
+def per_match_log_loss(labels: np.ndarray, probabilities: np.ndarray) -> np.ndarray:
+    """Negative log probability of the observed outcome for each match."""
+    clipped = np.clip(np.asarray(probabilities, dtype=float), PROBABILITY_FLOOR, 1.0)
+    clipped = clipped / clipped.sum(axis=1, keepdims=True)
+    return -np.log(clipped[np.arange(len(labels)), np.asarray(labels, dtype=int)])
+
+
+def paired_bootstrap(
+    differences: np.ndarray,
+    *,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, float | int]:
+    """Percentile interval for the mean of per-match differences (A minus B, same matches).
+
+    Resampling matches keeps the comparison paired, which is much tighter than comparing
+    two independently estimated log-loss figures.
+    """
+    values = np.asarray(differences, dtype=float)
+    if values.size == 0:
+        raise ValueError("paired bootstrap needs at least one difference")
+    rng = np.random.default_rng(seed)
+    means = values[rng.integers(0, values.size, size=(resamples, values.size))].mean(axis=1)
+    return {
+        "mean_difference": float(values.mean()),
+        "ci95_low": float(np.percentile(means, 2.5)),
+        "ci95_high": float(np.percentile(means, 97.5)),
+        "matches": int(values.size),
+        "resamples": resamples,
+        "seed": seed,
+    }
 
 
 @dataclass(frozen=True)
@@ -135,6 +171,17 @@ def evaluate_fold(features: pd.DataFrame, test_season: int, history_start: int) 
         _row_key_hash(test["row_key"]),
     )
     fitted = fit_and_evaluate_split(split)
+    labels = _labels(split.test)
+    model_losses = per_match_log_loss(labels, fitted.test_probabilities)
+    bookmaker = _bookmaker_metrics(train, test)
+    gap: dict[str, Any] | None = None
+    if bookmaker is not None:
+        priced = split.test[BOOKMAKER_COLUMNS].notna().all(axis=1).to_numpy()
+        bookmaker_losses = per_match_log_loss(
+            labels[priced], split.test.loc[priced, BOOKMAKER_COLUMNS].to_numpy()
+        )
+        differences = model_losses[priced] - bookmaker_losses
+        gap = {**paired_bootstrap(differences), "differences": differences}
     return {
         "name": f"test-{season_label(test_season)}",
         "train_seasons": [season_label(value) for value in sorted(train["season"].unique())],
@@ -150,7 +197,8 @@ def evaluate_fold(features: pd.DataFrame, test_season: int, history_start: int) 
         "model": _compact(fitted.metrics),
         "classifier_only": _compact(fitted.metrics["classifier_only"]),
         "poisson_only": _compact(fitted.metrics["poisson_only"]),
-        "bookmaker": _bookmaker_metrics(train, test),
+        "bookmaker": bookmaker,
+        "model_minus_bookmaker_log_loss": gap,
     }
 
 
@@ -168,6 +216,16 @@ def _weighted(folds: list[dict[str, Any]], component: str, metric: str) -> float
 
 def summarize(folds: list[dict[str, Any]]) -> dict[str, Any]:
     summary: dict[str, Any] = {"total_test_rows": sum(fold["test_rows"] for fold in folds)}
+    differences = [
+        gap["differences"]
+        for fold in folds
+        if (gap := fold.get("model_minus_bookmaker_log_loss")) and "differences" in gap
+    ]
+    summary["model_minus_bookmaker_log_loss"] = (
+        paired_bootstrap(np.concatenate(differences))
+        if differences and len(differences) == len(folds)
+        else None
+    )
     for component in ("model", "classifier_only", "poisson_only", "bookmaker"):
         summary[component] = {
             metric: _weighted(folds, component, metric) for metric in SUMMARY_METRICS
@@ -203,6 +261,10 @@ def run_benchmark(
     folds = [
         evaluate_fold(features, season, config.history_start) for season in config.test_seasons
     ]
+    summary = summarize(folds)
+    for fold in folds:  # per-match arrays feed the pooled interval but are not reported
+        if fold.get("model_minus_bookmaker_log_loss"):
+            fold["model_minus_bookmaker_log_loss"].pop("differences", None)
     return {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "model_name": MODEL_NAME,
@@ -225,7 +287,7 @@ def run_benchmark(
             for item in files
         ],
         "folds": folds,
-        "summary": summarize(folds),
+        "summary": summary,
     }
 
 
@@ -235,6 +297,12 @@ def _pct(value: float | None) -> str:
 
 def _num(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.4f}"
+
+
+def _interval(gap: dict[str, Any] | None) -> str:
+    if not gap:
+        return "n/a"
+    return f"{gap['mean_difference']:+.4f} ({gap['ci95_low']:+.4f} to {gap['ci95_high']:+.4f})"
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -247,8 +315,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         report["protocol"],
         "",
-        "| Test season | Rows | Model acc / LL / Brier | Rating-Poisson LL | Bookmaker acc / LL / Brier |",
-        "|---|---:|---|---:|---|",
+        "| Test season | Rows | Model acc / LL / Brier | Rating-Poisson LL | Bookmaker acc / LL / Brier | Model − bookmaker LL (95% CI) |",
+        "|---|---:|---|---:|---|---|",
     ]
     for fold in report["folds"]:
         model, poisson, book = fold["model"], fold["poisson_only"], fold["bookmaker"] or {}
@@ -257,14 +325,19 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{_pct(model['accuracy'])} / {_num(model['log_loss'])} / {_num(model['multiclass_brier'])} | "
             f"{_num(poisson['log_loss'])} | "
             f"{_pct(book.get('accuracy'))} / {_num(book.get('log_loss'))} / "
-            f"{_num(book.get('multiclass_brier'))} |"
+            f"{_num(book.get('multiclass_brier'))} | "
+            f"{_interval(fold.get('model_minus_bookmaker_log_loss'))} |"
         )
     model, book, base = summary["model"], summary["bookmaker"], summary["baselines"]
     lines += [
         f"| **Weighted** | {summary['total_test_rows']} | "
         f"**{_pct(model['accuracy'])} / {_num(model['log_loss'])} / {_num(model['multiclass_brier'])}** | "
         f"{_num(summary['poisson_only']['log_loss'])} | "
-        f"{_pct(book['accuracy'])} / {_num(book['log_loss'])} / {_num(book['multiclass_brier'])} |",
+        f"{_pct(book['accuracy'])} / {_num(book['log_loss'])} / {_num(book['multiclass_brier'])} | "
+        f"{_interval(summary.get('model_minus_bookmaker_log_loss'))} |",
+        "",
+        "Intervals are paired bootstrap percentiles over matches; positive means the model's "
+        "log loss is worse than the bookmaker's on the same matches.",
         "",
         f"Baselines: majority-class accuracy {_pct(base['majority_accuracy'])}, "
         f"training-prior log loss {_num(base['prior_log_loss'])}, "

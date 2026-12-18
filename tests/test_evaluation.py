@@ -163,6 +163,7 @@ def _synthetic_league(seasons: list[int], *, teams: int = 10, seed: int = 7) -> 
     return pd.DataFrame(rows)
 
 
+@pytest.mark.filterwarnings("ignore:The least populated class in y:UserWarning")
 def test_rolling_benchmark_runs_the_shared_training_path_offline(tmp_path: Path) -> None:
     seasons = [2019, 2020, 2021, 2022]
 
@@ -350,3 +351,143 @@ def test_default_estimators_train_persist_and_serve_end_to_end(tmp_path: Path) -
     total = sum(predictions[0][key] for key in ("pred_home_win", "pred_draw", "pred_away_win"))
     assert total == pytest.approx(1.0)
     assert predictions[0]["pred_home_goals"] > 0
+
+
+def test_per_match_log_loss_scores_the_observed_outcome() -> None:
+    probabilities = np.array([[0.2, 0.3, 0.5], [0.6, 0.3, 0.1]])
+    losses = rolling.per_match_log_loss(np.array([2, 0]), probabilities)
+
+    assert losses == pytest.approx([-np.log(0.5), -np.log(0.6)])
+    assert np.isfinite(rolling.per_match_log_loss(np.array([0]), np.array([[0.0, 0.5, 0.5]]))).all()
+
+
+def test_paired_bootstrap_is_seeded_and_brackets_the_mean() -> None:
+    rng = np.random.default_rng(3)
+    differences = rng.normal(0.02, 0.3, size=500)
+
+    first = rolling.paired_bootstrap(differences)
+    second = rolling.paired_bootstrap(differences)
+
+    assert first == second
+    assert first["ci95_low"] < first["mean_difference"] < first["ci95_high"]
+    assert first["matches"] == 500 and first["resamples"] == rolling.BOOTSTRAP_RESAMPLES
+    constant = rolling.paired_bootstrap(np.full(50, 0.01))
+    assert constant["ci95_low"] == pytest.approx(0.01) == constant["ci95_high"]
+    with pytest.raises(ValueError):
+        rolling.paired_bootstrap(np.array([]))
+
+
+@pytest.mark.filterwarnings("ignore:The least populated class in y:UserWarning")
+def test_benchmark_reports_model_minus_bookmaker_intervals(tmp_path: Path) -> None:
+    def loader(league, requested, *, cache_dir, allow_unpinned):
+        files = [
+            SeasonFile(
+                league, season, f"synthetic://{season}", tmp_path / f"{season}.csv", "a" * 64, True
+            )
+            for season in requested
+        ]
+        return _synthetic_league(requested), files
+
+    report = rolling.run_benchmark(
+        rolling.BenchmarkConfig(league="E0", history_start=2019, test_seasons=(2021, 2022)),
+        loader=loader,
+    )
+
+    for fold in report["folds"]:
+        gap = fold["model_minus_bookmaker_log_loss"]
+        assert "differences" not in gap
+        assert (
+            gap["matches"] == 90 and gap["ci95_low"] <= gap["mean_difference"] <= gap["ci95_high"]
+        )
+    pooled = report["summary"]["model_minus_bookmaker_log_loss"]
+    assert pooled["matches"] == 180
+    json.dumps(report)  # the report must stay serializable once arrays are removed
+    assert "Model − bookmaker LL (95% CI)" in rolling.render_markdown(report)
+
+
+def test_parse_exposes_preclosing_market_separately_from_closing_benchmark() -> None:
+    frame = fduk.parse_season(NEW_FORMAT_CSV.encode(), league="E0", season=2024)
+
+    assert frame["market_source"].unique().tolist() == ["bet365-preclosing"]
+    assert frame.loc[0, "market_home"] == pytest.approx((1 / 3.0) / (1 / 3.0 + 1 / 3.5 + 1 / 2.3))
+    assert frame.loc[0, "market_home"] != pytest.approx(frame.loc[0, "bookmaker_home"])
+    assert np.allclose(frame[["market_home", "market_draw", "market_away"]].sum(axis=1), 1.0)
+
+
+def test_market_features_follow_the_preregistered_definitions() -> None:
+    from evaluation import market
+
+    frame = pd.DataFrame(
+        {
+            "market_home": [0.5],
+            "market_draw": [0.25],
+            "market_away": [0.25],
+            "rating_home_goals": [1.6],
+            "rating_away_goals": [0.8],
+        }
+    )
+    result = market.add_market_features(frame)
+
+    assert result.loc[0, "market_home_away_logit"] == pytest.approx(np.log(2.0))
+    assert result.loc[0, "market_draw_logit"] == pytest.approx(np.log(0.25 / 0.75))
+    assert result.loc[0, "log_rating_home_goals"] == pytest.approx(np.log(1.6))
+    assert market.STACK_FEATURES[:2] == market.MARKET_FEATURES
+    assert market.market_stack().named_steps["model"].C == 1.0
+
+
+def _market_rows(n: int, *, candidate_edge: float, split: str) -> list[dict[str, object]]:
+    rng = np.random.default_rng(5)
+    rows = []
+    for index in range(n):
+        label = int(rng.integers(0, 3))
+        base = np.full(3, 0.3)
+        base[label] = 0.4
+        sharper = base.copy()
+        sharper[label] += candidate_edge
+        sharper /= sharper.sum()
+        rows.append(
+            {
+                "league": "E0",
+                "season": 2022,
+                "split": split,
+                "row_key": f"k{index}",
+                "label": label,
+                "C0": base.tolist(),
+                "C1": base.tolist(),
+                "C2": sharper.tolist(),
+                "C3": base.tolist(),
+                "closing": base.tolist(),
+            }
+        )
+    return rows
+
+
+def test_market_decision_rule_adopts_only_with_interval_below_zero() -> None:
+    from evaluation import market
+
+    better = _market_rows(300, candidate_edge=0.1, split="development") + _market_rows(
+        50, candidate_edge=0.0, split="post-selection"
+    )
+    adopted = market.summarize(better)
+    assert adopted["decision"]["outcome"] == "adopt" and adopted["decision"]["candidate"] == "C2"
+
+    same = _market_rows(300, candidate_edge=0.0, split="development") + _market_rows(
+        50, candidate_edge=0.0, split="post-selection"
+    )
+    rejected = market.summarize(same)
+    assert rejected["decision"]["outcome"] == "no-measurable-gain"
+    assert "Market experiment results" in market.render_markdown(
+        {"trainer_version": "4.0.1", "generated_at_utc": "now", "summary": rejected}
+    )
+
+
+def test_checked_in_market_experiment_matches_its_preregistered_decision() -> None:
+    report = json.loads((EVALUATION_DOCS / "v5-market-experiment.json").read_text())
+    development = report["summary"]["development"]
+
+    assert report["development_seasons"] == ["2022-23", "2023-24", "2024-25"]
+    assert development["matches"] == 5330
+    assert report["summary"]["decision"]["outcome"] == "no-measurable-gain"
+    for name in ("C2", "C3"):
+        assert development["versus_market_C1"][name]["ci95_high"] >= 0
+    assert (EVALUATION_DOCS / "v5-market-preregistration.md").exists()

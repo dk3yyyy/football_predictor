@@ -34,7 +34,7 @@ def test_readme_documents_verified_offline_and_real_data_paths() -> None:
     assert "uv run --locked python backfill.py" in readme
     assert "uv run --locked python -m models.train" in readme
     assert "uv run --locked python seed_accuracy.py" in readme
-    assert "model_version=4.0.0" in readme
+    assert "model_version=4.0.1" in readme
     assert "requires an explicit `model_version`" in readme
     assert "At least 80 finished matches" in readme
     assert "all three outcome classes" in readme

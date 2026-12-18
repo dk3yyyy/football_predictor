@@ -69,6 +69,21 @@ Premier League sealed season, which had an unusually high 27% draw rate:
 
 Per-league fold tables are in the generated `*-rolling-1920-2223-2324-2425-2526.md` reports beside this file.
 
+## 4.0.1: order-independence fix
+
+A review found that `compute_team_ratings` processed teams sharing a kickoff one at a time, so a promoted or returning team's starting rating could depend on match-ID order. Reversing the order within each kickoff changed 1,898 of 2,660 Premier League rows (largest change 0.045 expected goals, 7.2 Elo points), because the first difference propagated through later updates.
+
+Trainer 4.0.1 decides every entry and season-break reset from the pre-kickoff state and applies them together, and sums league-level updates with exactly rounded arithmetic. Reordering now changes no value. Regression tests cover a hostile same-kickoff case and random permutations.
+
+The fix was adopted for correctness, not for its score, and changed no setting. Paired over the same matches ([`v4.0.1-ordering-fix.json`](v4.0.1-ordering-fix.json)):
+
+| Split | Matches | Log loss 4.0.0 | Log loss 4.0.1 | Difference (95% CI) | Top picks changed |
+|---|---:|---:|---:|---|---:|
+| Development | 5,330 | 0.9856 | 0.9856 | −0.00001 (−0.00006 to +0.00004) | 2 |
+| 2025-26 | 1,752 | 0.9968 | 0.9969 | +0.00008 (−0.00007 to +0.00023) | 3 |
+
+The results above therefore also describe 4.0.1. The per-league reports beside this file were regenerated with 4.0.1 and now include paired-bootstrap intervals for the gap to closing odds.
+
 ## Ideas tested and rejected during development
 
 | Idea | Outcome |

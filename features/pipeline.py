@@ -447,6 +447,10 @@ class FeaturePipeline:
             ]
 
         for kickoff, positions in frame.groupby("utc_date", sort=True).indices.items():
+            # Matches sharing a kickoff are simultaneous: every entry and season-break
+            # decision below reads only the state as it stood before this kickoff, and
+            # all changes are applied together, so results never depend on row order.
+            entries: set[tuple[str, str]] = set()
             for position in positions:
                 competition = competitions[position]
                 competition_first.setdefault(competition, kickoff)
@@ -457,43 +461,57 @@ class FeaturePipeline:
                         math.log(config.initial_home_goal_ratio),
                     ],
                 )
+                entries.add((homes[position], competition))
+                entries.add((aways[position], competition))
+
+            changes: dict[str, tuple[str, tuple[float, float, float] | None, bool]] = {}
+            for team, competition in sorted(entries):
+                if team in changes:
+                    continue  # one decision per team per kickoff; sorted for determinism
                 established = (
                     kickoff - competition_first[competition]
                 ).total_seconds() / day > config.established_competition_days
-                for team in (homes[position], aways[position]):
-                    previous = last_seen.get(team)
-                    gap = (
-                        (kickoff - previous).total_seconds() / day if previous is not None else None
+                previous = last_seen.get(team)
+                gap = (kickoff - previous).total_seconds() / day if previous is not None else None
+                switched = competition_of.get(team) != competition
+                ratings: tuple[float, float, float] | None = None
+                reset_form = False
+                if (
+                    gap is None
+                    or gap > config.absence_days
+                    or (switched and gap > config.season_gap_days)
+                ):
+                    pool = active_pool(competition, kickoff, team)
+                    if established and pool:
+                        ratings = (
+                            float(np.mean([elo[x] for x in pool])) - config.promoted_elo_penalty,
+                            float(np.mean([attack[x] for x in pool]))
+                            - config.promoted_rate_penalty,
+                            float(np.mean([defence[x] for x in pool]))
+                            - config.promoted_rate_penalty,
+                        )
+                    else:
+                        ratings = (1500.0, 0.0, 0.0)
+                    reset_form = True
+                elif gap > config.season_gap_days:
+                    pool = active_pool(competition, kickoff, "")
+                    mean_attack = float(np.mean([attack[x] for x in pool]))
+                    mean_defence = float(np.mean([defence[x] for x in pool]))
+                    keep = 1.0 - config.season_rate_regression
+                    ratings = (
+                        elo[team],
+                        mean_attack + (attack[team] - mean_attack) * keep,
+                        mean_defence + (defence[team] - mean_defence) * keep,
                     )
-                    switched = competition_of.get(team) != competition
-                    if (
-                        gap is None
-                        or gap > config.absence_days
-                        or (switched and gap > config.season_gap_days)
-                    ):
-                        pool = active_pool(competition, kickoff, team)
-                        if established and pool:
-                            elo[team] = float(np.mean([elo[x] for x in pool])) - (
-                                config.promoted_elo_penalty
-                            )
-                            attack[team] = float(np.mean([attack[x] for x in pool])) - (
-                                config.promoted_rate_penalty
-                            )
-                            defence[team] = float(np.mean([defence[x] for x in pool])) - (
-                                config.promoted_rate_penalty
-                            )
-                        else:
-                            elo[team], attack[team], defence[team] = 1500.0, 0.0, 0.0
-                        form.pop(team, None)
-                    elif gap > config.season_gap_days:
-                        pool = active_pool(competition, kickoff, "")
-                        mean_attack = float(np.mean([attack[x] for x in pool]))
-                        mean_defence = float(np.mean([defence[x] for x in pool]))
-                        keep = 1.0 - config.season_rate_regression
-                        attack[team] = mean_attack + (attack[team] - mean_attack) * keep
-                        defence[team] = mean_defence + (defence[team] - mean_defence) * keep
-                    competition_of[team] = competition
-                    last_seen[team] = kickoff
+                changes[team] = (competition, ratings, reset_form)
+
+            for team, (competition, ratings, reset_form) in changes.items():
+                if ratings is not None:
+                    elo[team], attack[team], defence[team] = ratings
+                if reset_form:
+                    form.pop(team, None)
+                competition_of[team] = competition
+                last_seen[team] = kickoff
 
             pending: list[tuple[str, str, str, float, float, float, float, float]] = []
             for position in positions:
@@ -532,6 +550,7 @@ class FeaturePipeline:
                         )
                     )
 
+            league_errors: dict[str, tuple[list[float], list[float]]] = {}
             for (
                 home,
                 away,
@@ -554,9 +573,9 @@ class FeaturePipeline:
                 defence[away] -= config.attack_defence_step * home_error
                 attack[away] += config.attack_defence_step * away_error
                 defence[home] -= config.attack_defence_step * away_error
-                league = league_state[competition]
-                league[0] += config.league_step * (home_error + away_error)
-                league[1] += config.league_step * home_error
+                errors = league_errors.setdefault(competition, ([], []))
+                errors[0].extend((home_error, away_error))
+                errors[1].append(home_error)
                 for team, goals_for, goals_against in (
                     (home, scored, conceded),
                     (away, conceded, scored),
@@ -578,6 +597,11 @@ class FeaturePipeline:
                     ):
                         team_form[name] = team_form[name] * decay + value
                     team_form["weight"] = team_form["weight"] * decay + 1.0
+            # Exactly rounded sums keep league updates independent of match order.
+            for competition, (total_errors, home_errors) in league_errors.items():
+                league = league_state[competition]
+                league[0] += config.league_step * math.fsum(total_errors)
+                league[1] += config.league_step * math.fsum(home_errors)
 
         feature_df = pd.DataFrame.from_dict(features, orient="index", columns=RATING_FEATURES)
         feature_df.index.name = "row_key"

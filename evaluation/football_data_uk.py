@@ -145,6 +145,22 @@ def _bookmaker_probabilities(raw: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     return empty, "unavailable"
 
 
+def _market_probabilities(raw: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """Normalized Bet365 pre-closing odds: collected before kickoff, usable as model inputs.
+
+    The provider collects these on Friday afternoons for weekend games and Tuesday
+    afternoons for midweek games. Closing odds stay benchmark-only.
+    """
+    columns = ["market_home", "market_draw", "market_away"]
+    if {"B365H", "B365D", "B365A"}.issubset(raw.columns):
+        odds = raw[["B365H", "B365D", "B365A"]].apply(pd.to_numeric, errors="coerce")
+        implied = 1.0 / odds.where(odds > 1.0)
+        normalized = implied.div(implied.sum(axis=1), axis=0)
+        normalized.columns = columns
+        return normalized, "bet365-preclosing"
+    return pd.DataFrame(np.nan, index=raw.index, columns=columns), "unavailable"
+
+
 def parse_season(payload: bytes | str | Path, *, league: str, season: int) -> pd.DataFrame:
     """Convert one provider CSV into canonical finished-match rows with UTC kickoffs."""
     if isinstance(payload, Path):
@@ -175,6 +191,7 @@ def parse_season(payload: bytes | str | Path, *, league: str, season: int) -> pd
     home_team = raw["HomeTeam"].astype(str).str.strip()
     away_team = raw["AwayTeam"].astype(str).str.strip()
     bookmaker, bookmaker_source = _bookmaker_probabilities(raw)
+    market, market_source = _market_probabilities(raw)
     frame = pd.DataFrame(
         {
             "source": SOURCE_NAME,
@@ -197,9 +214,10 @@ def parse_season(payload: bytes | str | Path, *, league: str, season: int) -> pd
             "competition_name": LEAGUE_NAMES.get(league, league),
             "season": season,
             "bookmaker_source": bookmaker_source,
+            "market_source": market_source,
         }
     )
-    return pd.concat([frame, bookmaker], axis=1)
+    return pd.concat([frame, bookmaker, market], axis=1)
 
 
 def load_seasons(

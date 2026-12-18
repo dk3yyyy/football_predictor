@@ -26,9 +26,25 @@ Trainer 4.0.0 compared with the previous 3.1.0 model on the **sealed 2025-26 sea
 | Log loss (lower is better) | 1.0036 | **0.9968** | 0.9779 |
 | Multiclass Brier (lower is better) | 0.5996 | **0.5949** | 0.5823 |
 
-The new model produces better probabilities but **did not improve top-pick accuracy on unseen data**; the 0.06-point difference is far inside the ~1.2-point standard error. On the three development seasons used for model selection (5,330 matches) it scored 53.15% against 52.10%, which was optimistic for the reason selection implies. Neither model beats bookmaker closing probabilities on log loss or Brier score in any evaluated fold (each does edge bookmaker top-pick accuracy in two folds).
+The new model produces better probabilities but **did not improve top-pick accuracy on unseen data**; the 0.06-point difference is far inside the ~1.2-point standard error. On the three development seasons used for model selection (5,330 matches) it scored 53.15% against 52.10%, which was optimistic for the reason selection implies. Neither model beats bookmaker closing probabilities on log loss or Brier score in any evaluated fold (each does edge bookmaker top-pick accuracy in two folds). Benchmark reports now include paired-bootstrap 95% intervals: pooled over 2022-23 to 2025-26, the model's log loss is worse than closing odds in all five leagues, by 0.019 to 0.023, and every interval excludes zero. On a single 380-match season even that gap is often not distinguishable from noise, so compare candidates on pooled leagues.
+
+Trainer 4.0.1 fixes a row-order dependence in the team ratings: promoted or returning teams sharing a kickoff could receive slightly different priors depending on match-ID order. The paired comparison with 4.0.0 shows no measurable change (log-loss difference −0.00001, 95% CI −0.00006 to +0.00004 on 5,330 development matches; [evidence](docs/evaluation/v4.0.1-ordering-fix.json)), so the 4.0.0 evaluation above still describes 4.0.1.
 
 The original six-season Premier League report for the 3.1.0 model is preserved as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json). The operational backfill path uses Football-data.org and optional FBref collection, so it is a separate data workflow from the benchmark.
+
+### Does the model add anything to the betting market?
+
+This was tested with a design committed before any candidate was fitted ([pre-registration](docs/evaluation/v5-market-preregistration.md)). Inputs were Bet365 pre-closing odds, which the provider collects on Friday afternoons for weekend games, so they are available before a forecast. Closing odds were used only as the benchmark.
+
+| Development seasons, five leagues (5,330 matches) | Log loss | Minus pre-closing odds (95% CI) |
+| --- | ---: | --- |
+| Model 4.0.1 alone | 0.9856 | +0.0193 (+0.0149 to +0.0237) |
+| Pre-closing odds alone | **0.9663** | reference |
+| Odds plus rating features (logistic stack) | 0.9700 | +0.0037 (+0.0010 to +0.0063) |
+| Odds added to the model's classifier | 0.9806 | +0.0142 (+0.0103 to +0.0181) |
+| Closing odds (benchmark) | 0.9638 | −0.0025 |
+
+The pre-registered conclusion is that **the model adds no measurable information beyond pre-match odds**: combining them was worse than the odds alone. The honest live baseline is therefore the as-of pre-match market, not a claim to beat it. Reproduce with `make market-experiment` ([full results](docs/evaluation/v5-market-experiment.md)).
 
 ## Engineering highlights
 
@@ -192,7 +208,7 @@ Runtime loading requires `model_bundle.joblib` and `model_bundle.sha256`; keep t
 
 The holdout contract stores row-key manifests, chronological boundaries and content hashes. Later rows after the test window do not silently move the evaluation set. Missing, changed or newly inserted historical rows fail closed. Creating another holdout requires a new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version; the trainer software version is recorded separately.
 
-`seed_accuracy.py` requires the complete verified bundle, prints its frozen holdout report and does not insert retrospective rows into live logs. The checked-in rolling report’s “v2” label names that report configuration; generated bundles currently default to evaluation/model version `4.0.0`. They are different identifiers.
+`seed_accuracy.py` requires the complete verified bundle, prints its frozen holdout report and does not insert retrospective rows into live logs. The checked-in rolling report’s “v2” label names that report configuration; generated bundles currently default to evaluation/model version `4.0.1`. They are different identifiers.
 
 ### Reproducible public-data benchmark
 
@@ -266,7 +282,7 @@ The API listens on `http://127.0.0.1:8000`; interactive documentation is at `htt
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl 'http://127.0.0.1:8000/predictions/upcoming?run_kind=live&limit=20'
-curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-rating-stack&model_version=4.0.0&artifact_id=<bundle-build-id>'
+curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-rating-stack&model_version=4.0.1&artifact_id=<bundle-build-id>'
 ```
 
 CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Mutation access requires the enable flag, a key of at least 32 characters and a matching Bearer token.

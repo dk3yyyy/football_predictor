@@ -1,0 +1,48 @@
+{
+  "generated_at_utc": "2026-12-18T22:44:29.872700+00:00",
+  "change": "4.0.1 makes compute_team_ratings order-independent within a kickoff (entry and season-break decisions read pre-kickoff state; league updates use exactly rounded sums).",
+  "protocol": "Same five leagues, folds and pinned data as v4-model-comparison.json. Per-match log-loss differences (4.0.1 minus 4.0.0) with a paired bootstrap over matches (2000 resamples, seed 20261218).",
+  "decision_rule": "Correctness fix adopted regardless of score; no setting was changed.",
+  "development_2022_to_2025": {
+    "matches": 5330,
+    "4.0.0": {
+      "log_loss": 0.9856447513044907,
+      "accuracy": 0.5315196998123828
+    },
+    "4.0.1": {
+      "log_loss": 0.9856382165551689,
+      "accuracy": 0.5317073170731708
+    },
+    "4.0.1_minus_4.0.0_log_loss": {
+      "mean_difference": -6.534749321863416e-06,
+      "ci95_low": -5.7929453304719344e-05,
+      "ci95_high": 4.3653184479617045e-05,
+      "matches": 5330,
+      "resamples": 2000,
+      "seed": 20261218
+    },
+    "max_abs_probability_change": 0.008641680674014496,
+    "matches_with_changed_top_pick": 2
+  },
+  "sealed_2025_26": {
+    "matches": 1752,
+    "4.0.0": {
+      "log_loss": 0.9967849044562476,
+      "accuracy": 0.5159817351598174
+    },
+    "4.0.1": {
+      "log_loss": 0.9968652285058605,
+      "accuracy": 0.5165525114155252
+    },
+    "4.0.1_minus_4.0.0_log_loss": {
+      "mean_difference": 8.032404961298669e-05,
+      "ci95_low": -6.893020773384353e-05,
+      "ci95_high": 0.00022680040738336788,
+      "matches": 1752,
+      "resamples": 2000,
+      "seed": 20261218
+    },
+    "max_abs_probability_change": 0.015557721974548744,
+    "matches_with_changed_top_pick": 3
+  }
+}
