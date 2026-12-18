@@ -1040,19 +1040,24 @@ class FittedSplit:
     test_probabilities: np.ndarray
 
 
-def fit_and_evaluate_split(split: TemporalSplit) -> FittedSplit:
+def fit_and_evaluate_split(
+    split: TemporalSplit, feature_columns: list[str] | None = None
+) -> FittedSplit:
     """Fit goal models, the stacked classifier and its calibration, then score the holdout.
 
     This is the single training path shared by ``train_outcome_model`` and the
-    reproducible benchmark in ``evaluation.rolling``.
+    reproducible benchmark in ``evaluation.rolling``. ``feature_columns`` defaults to
+    ``MODEL_FEATURES``; experiments may pass a superset (the goal models only read the
+    rating columns), but bundles are always trained on ``MODEL_FEATURES``.
     """
+    base_features = list(feature_columns) if feature_columns is not None else MODEL_FEATURES
     y_train = split.train["winner"].map(LABEL_MAP).astype(int)
     y_calibration = split.calibration["winner"].map(LABEL_MAP).astype(int)
     y_test = split.test["winner"].map(LABEL_MAP).astype(int)
 
     min_train_rows = max(20, len(split.train) // 3)
     oof, fold_metadata = generate_goal_oof_predictions(
-        split.train[MODEL_FEATURES],
+        split.train[base_features],
         split.train["home_goals_ft"],
         split.train["away_goals_ft"],
         split.train["utc_date"],
@@ -1061,20 +1066,20 @@ def fit_and_evaluate_split(split: TemporalSplit) -> FittedSplit:
         min_train_rows=min_train_rows,
     )
     oof_train = split.train.merge(oof, on="row_key", how="inner", validate="one_to_one")
-    outcome_features = MODEL_FEATURES + GOAL_FEATURES
+    outcome_features = base_features + GOAL_FEATURES
     base_classifier = _classifier()
     base_classifier.fit(oof_train[outcome_features], oof_train["winner"].map(LABEL_MAP).astype(int))
 
     home_goal_model = _goal_estimator().fit(
-        split.train[MODEL_FEATURES], split.train["home_goals_ft"]
+        split.train[base_features], split.train["home_goals_ft"]
     )
     away_goal_model = _goal_estimator().fit(
-        split.train[MODEL_FEATURES], split.train["away_goals_ft"]
+        split.train[base_features], split.train["away_goals_ft"]
     )
     calibration_features = _stack_features(
-        split.calibration[MODEL_FEATURES], home_goal_model, away_goal_model
+        split.calibration[base_features], home_goal_model, away_goal_model
     )
-    test_features = _stack_features(split.test[MODEL_FEATURES], home_goal_model, away_goal_model)
+    test_features = _stack_features(split.test[base_features], home_goal_model, away_goal_model)
     calibrated = calibrate_prefit(
         base_classifier, calibration_features[outcome_features], y_calibration
     )

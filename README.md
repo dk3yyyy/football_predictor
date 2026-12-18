@@ -32,6 +32,20 @@ Trainer 4.0.1 fixes a row-order dependence in the team ratings: promoted or retu
 
 The original six-season Premier League report for the 3.1.0 model is preserved as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json). The operational backfill path uses Football-data.org and optional FBref collection, so it is a separate data workflow from the benchmark.
 
+### Does the model add anything to the betting market?
+
+This was tested with a design committed before any candidate was fitted ([pre-registration](docs/evaluation/v5-market-preregistration.md)). Inputs were Bet365 pre-closing odds, which the provider collects on Friday afternoons for weekend games, so they are available before a forecast. Closing odds were used only as the benchmark.
+
+| Development seasons, five leagues (5,330 matches) | Log loss | Minus pre-closing odds (95% CI) |
+| --- | ---: | --- |
+| Model 4.0.1 alone | 0.9856 | +0.0193 (+0.0149 to +0.0237) |
+| Pre-closing odds alone | **0.9663** | reference |
+| Odds plus rating features (logistic stack) | 0.9700 | +0.0037 (+0.0010 to +0.0063) |
+| Odds added to the model's classifier | 0.9806 | +0.0142 (+0.0103 to +0.0181) |
+| Closing odds (benchmark) | 0.9638 | −0.0025 |
+
+The pre-registered conclusion is that **the model adds no measurable information beyond pre-match odds**: combining them was worse than the odds alone. The honest live baseline is therefore the as-of pre-match market, not a claim to beat it. Reproduce with `make market-experiment` ([full results](docs/evaluation/v5-market-experiment.md)).
+
 ## Engineering highlights
 
 - Temporal features use only results available before each kickoff, including online attack/defence and Elo ratings with promoted-team priors and season-break regression.

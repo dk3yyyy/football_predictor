@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check init-db demo-data benchmark lint format format-check type test coverage pip-check bandit security check run-api run-dashboard clean
+.PHONY: install lock lock-check init-db demo-data benchmark market-experiment lint format format-check type test coverage pip-check bandit security check run-api run-dashboard clean
 
 UV ?= uv
 UV_RUN = $(UV) run --locked --extra dev
@@ -26,6 +26,9 @@ demo-data:
 LEAGUE ?= E0
 benchmark:
 	$(UV_RUN) python -m evaluation.rolling --league $(LEAGUE) --output-dir docs/evaluation
+
+market-experiment:
+	$(UV_RUN) python -m evaluation.market --output-dir docs/evaluation
 
 lint:
 	$(UV_RUN) ruff check $(TRACKED_PYTHON)
