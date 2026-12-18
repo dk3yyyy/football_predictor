@@ -163,6 +163,7 @@ def _synthetic_league(seasons: list[int], *, teams: int = 10, seed: int = 7) -> 
     return pd.DataFrame(rows)
 
 
+@pytest.mark.filterwarnings("ignore:The least populated class in y:UserWarning")
 def test_rolling_benchmark_runs_the_shared_training_path_offline(tmp_path: Path) -> None:
     seasons = [2019, 2020, 2021, 2022]
 
@@ -350,3 +351,55 @@ def test_default_estimators_train_persist_and_serve_end_to_end(tmp_path: Path) -
     total = sum(predictions[0][key] for key in ("pred_home_win", "pred_draw", "pred_away_win"))
     assert total == pytest.approx(1.0)
     assert predictions[0]["pred_home_goals"] > 0
+
+
+def test_per_match_log_loss_scores_the_observed_outcome() -> None:
+    probabilities = np.array([[0.2, 0.3, 0.5], [0.6, 0.3, 0.1]])
+    losses = rolling.per_match_log_loss(np.array([2, 0]), probabilities)
+
+    assert losses == pytest.approx([-np.log(0.5), -np.log(0.6)])
+    assert np.isfinite(rolling.per_match_log_loss(np.array([0]), np.array([[0.0, 0.5, 0.5]]))).all()
+
+
+def test_paired_bootstrap_is_seeded_and_brackets_the_mean() -> None:
+    rng = np.random.default_rng(3)
+    differences = rng.normal(0.02, 0.3, size=500)
+
+    first = rolling.paired_bootstrap(differences)
+    second = rolling.paired_bootstrap(differences)
+
+    assert first == second
+    assert first["ci95_low"] < first["mean_difference"] < first["ci95_high"]
+    assert first["matches"] == 500 and first["resamples"] == rolling.BOOTSTRAP_RESAMPLES
+    constant = rolling.paired_bootstrap(np.full(50, 0.01))
+    assert constant["ci95_low"] == pytest.approx(0.01) == constant["ci95_high"]
+    with pytest.raises(ValueError):
+        rolling.paired_bootstrap(np.array([]))
+
+
+@pytest.mark.filterwarnings("ignore:The least populated class in y:UserWarning")
+def test_benchmark_reports_model_minus_bookmaker_intervals(tmp_path: Path) -> None:
+    def loader(league, requested, *, cache_dir, allow_unpinned):
+        files = [
+            SeasonFile(
+                league, season, f"synthetic://{season}", tmp_path / f"{season}.csv", "a" * 64, True
+            )
+            for season in requested
+        ]
+        return _synthetic_league(requested), files
+
+    report = rolling.run_benchmark(
+        rolling.BenchmarkConfig(league="E0", history_start=2019, test_seasons=(2021, 2022)),
+        loader=loader,
+    )
+
+    for fold in report["folds"]:
+        gap = fold["model_minus_bookmaker_log_loss"]
+        assert "differences" not in gap
+        assert (
+            gap["matches"] == 90 and gap["ci95_low"] <= gap["mean_difference"] <= gap["ci95_high"]
+        )
+    pooled = report["summary"]["model_minus_bookmaker_log_loss"]
+    assert pooled["matches"] == 180
+    json.dumps(report)  # the report must stay serializable once arrays are removed
+    assert "Model − bookmaker LL (95% CI)" in rolling.render_markdown(report)
