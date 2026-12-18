@@ -123,7 +123,10 @@ def evaluate_fold(features: pd.DataFrame, test_season: int, history_start: int) 
     test = features.loc[season == test_season]
     if train.empty or calibration.empty or test.empty:
         raise ValueError(f"fold for {season_label(test_season)} has an empty window")
-    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+    if not (
+        train["utc_date"].max() < calibration["utc_date"].min()
+        and calibration["utc_date"].max() < test["utc_date"].min()
+    ):
         raise ValueError(f"fold for {season_label(test_season)} is not strictly chronological")
     split = TemporalSplit(
         train.reset_index(drop=True),

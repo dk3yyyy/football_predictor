@@ -209,7 +209,10 @@ def chronological_split(
     test = ordered.loc[ordered["utc_date"] >= test_start].reset_index(drop=True)
     if train.empty or calibration.empty or test.empty:
         raise ValueError("chronological split produced an empty window")
-    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+    if not (
+        train["utc_date"].max() < calibration["utc_date"].min()
+        and calibration["utc_date"].max() < test["utc_date"].min()
+    ):
         raise AssertionError("chronological split boundaries overlap")
     return TemporalSplit(train, calibration, test, _row_key_hash(test["row_key"]))
 
@@ -302,7 +305,10 @@ def _split_from_contract(frame: pd.DataFrame, contract: dict[str, Any]) -> Tempo
         raise ValueError(
             "frozen evaluation content changed; rotate the evaluation version explicitly"
         )
-    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+    if not (
+        train["utc_date"].max() < calibration["utc_date"].min()
+        and calibration["utc_date"].max() < test["utc_date"].min()
+    ):
         raise ValueError("frozen holdout contract boundaries are no longer chronological")
     return TemporalSplit(train, calibration, test, holdout_hash)
 

@@ -214,6 +214,26 @@ def test_benchmark_config_rejects_impossible_folds() -> None:
     ]
 
 
+def test_evaluate_fold_rejects_calibration_after_test_start() -> None:
+    features = pd.DataFrame(
+        {
+            "season": [2022, 2023, 2023, 2024],
+            "utc_date": pd.to_datetime(
+                [
+                    "2023-05-01T15:00:00Z",
+                    "2024-05-01T15:00:00Z",
+                    "2025-12-01T15:00:00Z",
+                    "2025-04-01T15:00:00Z",
+                ],
+                utc=True,
+            ),
+            "row_key": ["train", "calibration", "late-calibration", "test"],
+        }
+    )
+    with pytest.raises(ValueError, match="not strictly chronological"):
+        rolling.evaluate_fold(features, test_season=2024, history_start=2019)
+
+
 def test_cli_writes_json_and_markdown(tmp_path: Path, monkeypatch) -> None:
     def fake_run(config):
         return {

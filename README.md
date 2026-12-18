@@ -26,7 +26,7 @@ Trainer 4.0.0 compared with the previous 3.1.0 model on the **sealed 2025-26 sea
 | Log loss (lower is better) | 1.0036 | **0.9968** | 0.9779 |
 | Multiclass Brier (lower is better) | 0.5996 | **0.5949** | 0.5823 |
 
-The new model produces better probabilities but **did not improve top-pick accuracy on unseen data**; the 0.06-point difference is far inside the ~1.2-point standard error. On the three development seasons used for model selection (5,330 matches) it scored 53.15% against 52.10%, which was optimistic for the reason selection implies. Neither model beats bookmaker closing probabilities in any evaluated fold.
+The new model produces better probabilities but **did not improve top-pick accuracy on unseen data**; the 0.06-point difference is far inside the ~1.2-point standard error. On the three development seasons used for model selection (5,330 matches) it scored 53.15% against 52.10%, which was optimistic for the reason selection implies. Neither model beats bookmaker closing probabilities on log loss or Brier score in any evaluated fold (each does edge bookmaker top-pick accuracy in two folds).
 
 The original six-season Premier League report for the 3.1.0 model is preserved as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json). The operational backfill path uses Football-data.org and optional FBref collection, so it is a separate data workflow from the benchmark.
 
