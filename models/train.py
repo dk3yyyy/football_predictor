@@ -1265,4 +1265,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    raise SystemExit(main())
+    # `python -m models.train` executes this file as `__main__`. Pickling a bundle from
+    # here would record `__main__.ModelBundle`, which no other process can import, so
+    # every later load failed. Delegate to the importable module so artifacts reference
+    # `models.train` instead.
+    from models.train import main as importable_main
+
+    raise SystemExit(importable_main())

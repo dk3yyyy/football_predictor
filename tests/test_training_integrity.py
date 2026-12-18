@@ -296,3 +296,26 @@ def test_future_label_mutation_cannot_change_any_base_fit(
     assert UnseenRowRegressor.fit_observations == baseline_goal_fits
     np.testing.assert_array_equal(ObservedClassifier.fit_inputs[0], baseline_classifier_input)
     np.testing.assert_array_equal(ObservedClassifier.fit_targets[0], baseline_classifier_targets)
+
+
+@pytest.mark.filterwarnings("ignore:.*found in sys.modules after import of package:RuntimeWarning")
+def test_cli_entry_point_delegates_to_the_importable_module(monkeypatch) -> None:
+    """`python -m models.train` must not pickle classes under `__main__`."""
+    import runpy
+    import sys
+
+    import models.train as canonical
+
+    calls: list[str] = []
+
+    def fake_main() -> int:
+        calls.append(canonical.ModelBundle.__module__)
+        return 0
+
+    monkeypatch.setattr(canonical, "main", fake_main)
+    monkeypatch.setitem(sys.modules, "models.train", canonical)
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("models.train", run_name="__main__")
+
+    assert exit_info.value.code == 0
+    assert calls == ["models.train"]
