@@ -74,3 +74,6 @@ models/*.h5
 
 # Scratch
 scratch/
+
+# Downloaded provider data (benchmarks re-download and verify by hash)
+data/

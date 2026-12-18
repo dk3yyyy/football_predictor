@@ -26,6 +26,9 @@ from dashboard.helpers import (
     scope_banner,
 )
 
+# Absolute: Streamlit >= 1.68 resolves relative AppTest paths against the calling file.
+DASHBOARD_APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
+
 
 def _engine(path: Path):
     engine = create_engine(f"sqlite:///{path}", future=True, poolclass=pool.NullPool)
@@ -508,7 +511,7 @@ def test_evaluation_ignores_demo_selector_and_uses_backtest_context(
             "prior_multiclass_brier": 0.67,
         },
     }
-    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+    app = AppTest.from_file(str(DASHBOARD_APP), default_timeout=20).run()
 
     with patch(
         "models.train.load_model_bundle",
@@ -539,7 +542,7 @@ def test_evaluation_suppresses_synthetic_bundle_metrics_with_unmistakable_warnin
         },
         "metrics": {"sample_count": 50, "accuracy": 0.98, "log_loss": 0.1},
     }
-    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+    app = AppTest.from_file(str(DASHBOARD_APP), default_timeout=20).run()
 
     with patch(
         "models.train.load_model_bundle",
@@ -595,7 +598,7 @@ def test_evaluation_missing_bundle_still_uses_backtest_context(
         model_version="fixture-v1",
     )
     monkeypatch.setenv("DATABASE_URL", str(engine.url))
-    app = AppTest.from_file(str(Path("dashboard/app.py")), default_timeout=20).run()
+    app = AppTest.from_file(str(DASHBOARD_APP), default_timeout=20).run()
 
     with patch("models.train.load_model_bundle", side_effect=FileNotFoundError):
         app.sidebar.radio[0].set_value("Evaluation").run()

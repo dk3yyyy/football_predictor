@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from evaluation import football_data_uk as fduk
+from evaluation import rolling
+from evaluation.football_data_uk import SeasonFile
+
+ROOT = Path(__file__).resolve().parents[1]
+EVALUATION_DOCS = ROOT / "docs" / "evaluation"
+
+OLD_FORMAT_CSV = """\ufeffDiv,Date,HomeTeam,AwayTeam,FTHG,FTAG,FTR,B365H,B365D,B365A
+E0,16/08/14,Arsenal,Crystal Palace,2,1,H,1.25,6.0,13.0
+E0,16/08/14,Leicester,Everton,2,2,D,3.2,3.3,2.3
+,,,,,,,,,
+"""
+NEW_FORMAT_CSV = """Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR,B365H,B365D,B365A,B365CH,B365CD,B365CA
+E0,26/12/2024,12:30,Nott'm Forest,Tottenham,1,0,H,3.0,3.5,2.3,2.9,3.6,2.4
+E0,15/03/2025,17:30,Man City,Brighton,2,2,D,1.3,6.0,9.0,,,
+"""
+
+
+def test_season_code_and_url() -> None:
+    assert fduk.season_code(2022) == "2223"
+    assert fduk.season_code(1999) == "9900"
+    assert fduk.season_url("E0", 2024).endswith("/mmz4281/2425/E0.csv")
+    with pytest.raises(ValueError):
+        fduk.season_url("XX", 2024)
+    with pytest.raises(ValueError):
+        fduk.season_code(1900)
+
+
+def test_parse_old_format_defaults_kickoff_and_uses_prematch_prices() -> None:
+    frame = fduk.parse_season(OLD_FORMAT_CSV.encode(), league="E0", season=2014)
+
+    assert len(frame) == 2
+    # 15:00 UK summer time is 14:00 UTC.
+    assert frame.loc[0, "utc_date"] == pd.Timestamp("2014-08-16T14:00:00Z")
+    assert frame["winner"].tolist() == ["HOME_TEAM", "DRAW"]
+    assert frame["bookmaker_source"].unique().tolist() == ["bet365-prematch"]
+    probabilities = frame[["bookmaker_home", "bookmaker_draw", "bookmaker_away"]].to_numpy()
+    assert np.allclose(probabilities.sum(axis=1), 1.0)
+    assert frame["match_id"].is_unique
+    assert frame["competition_name"].unique().tolist() == ["Premier League"]
+
+
+def test_parse_new_format_converts_uk_time_and_prefers_closing_prices() -> None:
+    frame = fduk.parse_season(NEW_FORMAT_CSV.encode(), league="E0", season=2024)
+
+    # 12:30 UK winter time is 12:30 UTC; 17:30 in March (before the clocks change) is 17:30 UTC.
+    assert frame.loc[0, "utc_date"] == pd.Timestamp("2024-12-26T12:30:00Z")
+    assert frame.loc[1, "utc_date"] == pd.Timestamp("2025-03-15T17:30:00Z")
+    assert frame["bookmaker_source"].unique().tolist() == ["bet365-closing"]
+    assert frame.loc[0, "bookmaker_home"] == pytest.approx(
+        (1 / 2.9) / (1 / 2.9 + 1 / 3.6 + 1 / 2.4)
+    )
+    assert frame.loc[1, ["bookmaker_home", "bookmaker_draw", "bookmaker_away"]].isna().all()
+
+
+def test_parse_rejects_files_without_required_columns() -> None:
+    with pytest.raises(ValueError, match="missing columns"):
+        fduk.parse_season(b"Div,Date,HomeTeam\nE0,01/01/2020,A\n", league="E0", season=2019)
+
+
+class _Response:
+    def __init__(self, content: bytes):
+        self.content = content
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+class _Session:
+    def __init__(self, content: bytes):
+        self.content = content
+        self.calls: list[str] = []
+
+    def get(self, url: str, timeout: float) -> _Response:
+        self.calls.append(url)
+        return _Response(self.content)
+
+
+def test_fetch_verifies_pinned_hash_and_caches(tmp_path: Path, monkeypatch) -> None:
+    payload = NEW_FORMAT_CSV.encode()
+    monkeypatch.setitem(fduk.PINNED_SHA256, ("E0", 2024), fduk._sha256(payload))
+    session = _Session(payload)
+
+    first = fduk.fetch_season("E0", 2024, cache_dir=tmp_path, session=session)  # type: ignore[arg-type]
+    second = fduk.fetch_season("E0", 2024, cache_dir=tmp_path, session=session)  # type: ignore[arg-type]
+
+    assert first.pinned and second.pinned
+    assert first.path.read_bytes() == payload
+    assert len(session.calls) == 1
+
+
+def test_fetch_fails_closed_on_changed_or_unpinned_files(tmp_path: Path, monkeypatch) -> None:
+    payload = NEW_FORMAT_CSV.encode()
+    monkeypatch.setitem(fduk.PINNED_SHA256, ("E0", 2024), "0" * 64)
+    with pytest.raises(fduk.ChecksumMismatch, match="allow-unpinned"):
+        fduk.fetch_season("E0", 2024, cache_dir=tmp_path, session=_Session(payload))  # type: ignore[arg-type]
+    assert not (tmp_path / "E0_2425.csv").exists()
+
+    revised = fduk.fetch_season(
+        "E0",
+        2024,
+        cache_dir=tmp_path,
+        allow_unpinned=True,
+        session=_Session(payload),  # type: ignore[arg-type]
+    )
+    assert not revised.pinned
+
+    monkeypatch.delitem(fduk.PINNED_SHA256, ("E0", 2024))
+    with pytest.raises(fduk.ChecksumMismatch, match="no pinned hash"):
+        fduk.fetch_season("E0", 2024, cache_dir=tmp_path)
+
+
+def _synthetic_league(seasons: list[int], *, teams: int = 10, seed: int = 7) -> pd.DataFrame:
+    """Double round robins driven by fixed latent strengths, so ratings carry real signal."""
+    rng = np.random.default_rng(seed)
+    names = [f"Team {index}" for index in range(teams)]
+    strength = dict(zip(names, rng.normal(0.0, 0.35, teams), strict=True))
+    rows = []
+    for season in seasons:
+        kickoff = pd.Timestamp(f"{season}-08-10T14:00:00Z")
+        for home in names:
+            for away in names:
+                if home == away:
+                    continue
+                home_rate = np.exp(0.35 + strength[home] - strength[away])
+                away_rate = np.exp(0.10 + strength[away] - strength[home])
+                home_goals, away_goals = rng.poisson(home_rate), rng.poisson(away_rate)
+                implied = np.array([home_rate, 0.8, away_rate])
+                rows.append(
+                    {
+                        "source": "synthetic",
+                        "match_id": f"{season}-{home}-{away}",
+                        "utc_date": kickoff,
+                        "home_team_name": home,
+                        "away_team_name": away,
+                        "status": "FINISHED",
+                        "home_goals_ft": int(home_goals),
+                        "away_goals_ft": int(away_goals),
+                        "winner": "HOME_TEAM"
+                        if home_goals > away_goals
+                        else "AWAY_TEAM"
+                        if home_goals < away_goals
+                        else "DRAW",
+                        "competition_id": "SYN",
+                        "competition_name": "Synthetic",
+                        "season": season,
+                        "bookmaker_source": "synthetic",
+                        "bookmaker_home": implied[0] / implied.sum(),
+                        "bookmaker_draw": implied[1] / implied.sum(),
+                        "bookmaker_away": implied[2] / implied.sum(),
+                    }
+                )
+                kickoff += pd.Timedelta(hours=40)
+    return pd.DataFrame(rows)
+
+
+def test_rolling_benchmark_runs_the_shared_training_path_offline(tmp_path: Path) -> None:
+    seasons = [2019, 2020, 2021, 2022]
+
+    def loader(league, requested, *, cache_dir, allow_unpinned):
+        assert requested == seasons
+        frame = _synthetic_league(requested)
+        files = [
+            SeasonFile(
+                league, season, f"synthetic://{season}", tmp_path / f"{season}.csv", "a" * 64, True
+            )
+            for season in requested
+        ]
+        return frame, files
+
+    config = rolling.BenchmarkConfig(league="E0", history_start=2019, test_seasons=(2021, 2022))
+    report = rolling.run_benchmark(config, loader=loader)
+
+    assert [fold["test_season"] for fold in report["folds"]] == ["2021-22", "2022-23"]
+    first, second = report["folds"]
+    assert first["train_seasons"] == ["2019-20"] and first["calibration_season"] == "2020-21"
+    assert second["train_seasons"] == ["2019-20", "2020-21"]
+    assert first["train_end"] < first["test_start"]
+    for fold in report["folds"]:
+        assert fold["test_rows"] == 90
+        assert 0.0 < fold["model"]["log_loss"] < fold["model"]["prior_log_loss"] + 0.1
+        assert fold["bookmaker"]["sources"] == ["synthetic"]
+    assert report["summary"]["total_test_rows"] == 180
+    assert report["model_name"] == "temporal-rating-stack"
+    assert [source["rows"] for source in report["sources"]] == [90, 90, 90, 90]
+
+    markdown = rolling.render_markdown(report)
+    assert "| **Weighted** | 180 |" in markdown
+    assert "synthetic://2019" in markdown
+
+
+def test_benchmark_config_rejects_impossible_folds() -> None:
+    with pytest.raises(ValueError):
+        rolling.BenchmarkConfig(league="E0", history_start=2021, test_seasons=(2022,))
+    with pytest.raises(ValueError):
+        rolling.BenchmarkConfig(league="E0", history_start=2019, test_seasons=())
+    with pytest.raises(ValueError):
+        rolling.BenchmarkConfig(league="E0", history_start=2019, test_seasons=(2022, 2022))
+    assert rolling.BenchmarkConfig("E0", 2019, (2022, 2023)).seasons == [
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+    ]
+
+
+def test_cli_writes_json_and_markdown(tmp_path: Path, monkeypatch) -> None:
+    def fake_run(config):
+        return {
+            "generated_at_utc": "2026-01-01T00:00:00+00:00",
+            "model_name": "temporal-rating-stack",
+            "trainer_version": "4.0.0",
+            "league": config.league,
+            "league_name": "Premier League",
+            "protocol": "protocol",
+            "history_start": "2019-20",
+            "sources": [],
+            "folds": [],
+            "summary": {
+                "total_test_rows": 0,
+                "model": dict.fromkeys(rolling.SUMMARY_METRICS),
+                "poisson_only": dict.fromkeys(rolling.SUMMARY_METRICS),
+                "bookmaker": dict.fromkeys(rolling.SUMMARY_METRICS),
+                "baselines": {
+                    "majority_accuracy": None,
+                    "prior_log_loss": None,
+                    "prior_multiclass_brier": None,
+                },
+            },
+        }
+
+    monkeypatch.setattr(rolling, "run_benchmark", fake_run)
+    assert rolling.main(["--test-seasons", "2022", "--output-dir", str(tmp_path)]) == 0
+
+    stem = "e0-rolling-1920-2223"
+    assert json.loads((tmp_path / f"{stem}.json").read_text())["league"] == "E0"
+    assert "n/a" in (tmp_path / f"{stem}.md").read_text()
+
+
+def test_checked_in_v4_comparison_is_honest_about_sealed_accuracy() -> None:
+    comparison = json.loads((EVALUATION_DOCS / "v4-model-comparison.json").read_text())
+    narrative = (EVALUATION_DOCS / "v4-rating-model.md").read_text()
+    sealed = comparison["pooled"]["sealed"]
+    development = comparison["pooled"]["development"]
+
+    assert comparison["sealed_seasons"] == ["2025-26"]
+    assert sealed["rows"] == 1752 and sealed["folds"] == 5
+    assert development["rows"] == 5330 and development["folds"] == 15
+    assert sealed["candidate"]["log_loss"] < sealed["baseline"]["log_loss"]
+    assert sealed["candidate"]["multiclass_brier"] < sealed["baseline"]["multiclass_brier"]
+    assert sealed["candidate"]["accuracy"] < sealed["baseline"]["accuracy"] + 0.01
+    assert sealed["bookmaker"]["log_loss"] < sealed["candidate"]["log_loss"]
+    assert "did not improve top-pick accuracy on unseen data" in narrative
+    assert "not competitive with bookmaker" in narrative.lower()
+    assert "not evidence of future accuracy or betting profitability" in narrative.lower()
+
+
+@pytest.mark.parametrize("league", ["e0", "sp1", "i1", "d1", "f1"])
+def test_checked_in_league_reports_cover_development_and_sealed_seasons(league: str) -> None:
+    report = json.loads(
+        (EVALUATION_DOCS / f"{league}-rolling-1920-2223-2324-2425-2526.json").read_text()
+    )
+
+    assert [fold["test_season"] for fold in report["folds"]] == [
+        "2022-23",
+        "2023-24",
+        "2024-25",
+        "2025-26",
+    ]
+    assert all(source["pinned"] for source in report["sources"])
+    assert len(report["sources"]) == 7
+    assert report["summary"]["folds_beating_bookmaker_log_loss"] == 0
+    assert report["summary"]["folds_beating_prior_log_loss"] == 4
+
+
+def test_default_estimators_train_persist_and_serve_end_to_end(tmp_path: Path) -> None:
+    from features.pipeline import RATING_FEATURES, FeaturePipeline
+    from models.predict import get_predictions
+    from models.train import MODEL_FEATURES, MODEL_NAME, load_model_bundle, train_outcome_model
+
+    matches = _synthetic_league([2019, 2020, 2021])
+    features = FeaturePipeline(rolling.Database("sqlite://")).build_features(matches)
+
+    class TrainingPipeline:
+        def build_dataset(self) -> pd.DataFrame:
+            return features.copy()
+
+    fixture = matches.iloc[[0]].copy()
+    fixture["match_id"] = "future"
+    fixture["status"] = "SCHEDULED"
+    fixture[["home_goals_ft", "away_goals_ft", "winner"]] = None
+    fixture["utc_date"] = matches["utc_date"].max() + pd.Timedelta(days=30)
+
+    class ServingPipeline:
+        def build_fixtures_predict_set(self, max_matches: int = 1) -> pd.DataFrame:
+            combined = FeaturePipeline(rolling.Database("sqlite://")).build_features(
+                pd.concat([matches, fixture], ignore_index=True)
+            )
+            result = combined.loc[combined["status"].eq("SCHEDULED")].reset_index(drop=True)
+            result["feature_data_cutoff"] = matches["utc_date"].max()
+            return result.head(max_matches)
+
+    artifact = tmp_path / "bundle.joblib"
+    bundle = train_outcome_model(
+        artifact_path=artifact, evaluation_version="synthetic-v4", pipeline=TrainingPipeline()
+    )
+    assert bundle is not None
+    loaded = load_model_bundle(artifact)
+
+    assert set(RATING_FEATURES) <= set(loaded.feature_names) == set(MODEL_FEATURES)
+    assert loaded.metadata["model_name"] == MODEL_NAME
+    assert loaded.metadata["feature_parameters"]["promoted_rate_penalty"] == pytest.approx(0.3)
+    assert "xgboost" not in loaded.metadata["runtime"]
+    predictions = get_predictions(
+        bundle=loaded, pipeline=ServingPipeline(), persist=False, max_matches=1
+    )
+    assert len(predictions) == 1
+    total = sum(predictions[0][key] for key in ("pred_home_win", "pred_draw", "pred_away_win"))
+    assert total == pytest.approx(1.0)
+    assert predictions[0]["pred_home_goals"] > 0

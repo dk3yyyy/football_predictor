@@ -4,7 +4,7 @@
 ![Python 3.11–3.14](https://img.shields.io/badge/Python-3.11--3.14-3776AB?logo=python&logoColor=white)
 [![MIT licence](https://img.shields.io/github/license/dk3yyyy/football_predictor)](LICENSE)
 
-A temporal machine-learning pipeline for football forecasting and evaluation. It produces calibrated Home/Draw/Away probabilities, combines an XGBoost classifier with independent-Poisson score estimates, and keeps frozen backtests, live forecasts and synthetic interface data separate.
+A temporal machine-learning pipeline for football forecasting and evaluation. It produces calibrated Home/Draw/Away probabilities from online team-strength ratings, a regularized logistic classifier and independent-Poisson score estimates, and keeps frozen backtests, live forecasts and synthetic interface data separate.
 
 **Status:** experimental research and engineering project. The forecasts are uncertain estimates, not betting advice or evidence of future profitability.
 
@@ -16,24 +16,27 @@ The screenshot shows the credential-free synthetic demo. Its fictional teams and
 
 ## Verified evaluation snapshot
 
-The repository includes an auditable rolling-origin evaluation built from six Premier League seasons. Its source URLs, file hashes, temporal windows and fold outputs are checked in as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json).
+`make benchmark` regenerates the checked-in evaluation from hash-pinned [football-data.co.uk](https://www.football-data.co.uk/) files through the same training function the production trainer uses. Each fold trains on earlier seasons, calibrates on the previous season and scores one untouched season. Reports for five leagues and an old-versus-new comparison are in [`docs/evaluation`](docs/evaluation/v4-rating-model.md).
 
-| Measure | Result |
-| --- | ---: |
-| Untouched chronological test matches | 1,140 |
-| Model weighted accuracy | 53.77% |
-| Training-window majority baseline | 45.09% |
-| Normalized Bet365 closing-probability benchmark | 56.70% |
-| Folds beating bookmaker accuracy | 0 of 3 |
+Trainer 4.0.0 compared with the previous 3.1.0 model on the **sealed 2025-26 season**, which was scored once after every design choice was frozen (Premier League, La Liga, Serie A, Bundesliga and Ligue 1; 1,752 matches):
 
-The model beat its naive accuracy, log-loss and Brier baselines in all three folds, but it did not beat the bookmaker benchmark. Model accuracy covered all 1,140 test rows; the bookmaker’s selective accuracy covered 1,125 rows (98.68%) because 15 closing-probability ties were treated as abstentions. The report is checked-in, auditable evidence; the repository does not yet provide one command that regenerates that exact football-data.co.uk benchmark end to end. The operational backfill path described below uses Football-data.org and optional FBref collection, so it is a separate data workflow.
+| Measure | 3.1.0 | 4.0.0 | Bookmaker closing |
+| --- | ---: | ---: | ---: |
+| Accuracy | 51.66% | 51.60% | 53.59% |
+| Log loss (lower is better) | 1.0036 | **0.9968** | 0.9779 |
+| Multiclass Brier (lower is better) | 0.5996 | **0.5949** | 0.5823 |
+
+The new model produces better probabilities but **did not improve top-pick accuracy on unseen data**; the 0.06-point difference is far inside the ~1.2-point standard error. On the three development seasons used for model selection (5,330 matches) it scored 53.15% against 52.10%, which was optimistic for the reason selection implies. Neither model beats bookmaker closing probabilities in any evaluated fold.
+
+The original six-season Premier League report for the 3.1.0 model is preserved as a [narrative report](docs/evaluation/epl-rolling-2019-2025.md) and [machine-readable JSON](docs/evaluation/epl-rolling-2019-2025.json). The operational backfill path uses Football-data.org and optional FBref collection, so it is a separate data workflow from the benchmark.
 
 ## Engineering highlights
 
-- Temporal features use only results available before each kickoff.
+- Temporal features use only results available before each kickoff, including online attack/defence and Elo ratings with promoted-team priors and season-break regression.
 - Expanding-window out-of-fold goal estimates feed the outcome classifier without in-sample stacking leakage.
 - Training, calibration and untouched test windows are chronological and non-overlapping.
-- The outcome model is calibrated before a fixed 50/50 blend with independent-Poisson score probabilities.
+- A logistic outcome model is calibrated before a fixed 50/50 blend with Poisson score probabilities derived from the ratings.
+- One command reproduces the retrospective benchmark from hash-pinned public data.
 - Model artifacts bind evaluation identity, data coverage, fitted state and a frozen holdout contract.
 - `live`, `backtest`, `demo` and migration-only `legacy` rows remain separate in storage and reporting.
 - FastAPI exposes bounded reads and a disabled-by-default mutation route; Streamlit presents model context and evaluation evidence.
@@ -111,12 +114,12 @@ Dashboard reads are cached for five minutes. “Refresh local data” clears tha
 
 ```mermaid
 flowchart LR
-    S[Historical source data] --> F[Pre-kickoff temporal features]
+    S[Historical source data] --> F[Pre-kickoff features + online team ratings]
     F --> T[Chronological training window]
     F --> C[Separate calibration window]
     F --> H[Untouched test window]
-    T --> X[XGBoost outcome model]
-    T --> P[Poisson goal models]
+    T --> X[Logistic outcome model]
+    T --> P[Rating-anchored Poisson goal models]
     X --> K[Probability calibration]
     C --> K
     K --> E[Fixed 50/50 ensemble]
@@ -152,7 +155,7 @@ The repository includes neither a third-party dataset nor a pretrained `models/m
 - `backfill.py` also attempts FBref collection. FBref can throttle or reject automated requests; failed league/season combinations are logged and skipped, so collection may be partial.
 - Provider coverage, terms, rate limits and response formats can change. Review provider terms before collecting data.
 - Without overrides, configuration selects the current season and the previous two seasons. `FOOTBALL_SEASONS` accepts at most ten distinct season start years.
-- The model uses results-derived, pre-kickoff temporal features. Stored xG, possession, defensive, odds, injury and lineup fields are not training features because they lack a complete as-of snapshot contract.
+- The model uses results-derived, pre-kickoff temporal features and team ratings. Stored xG, possession, defensive, odds, injury and lineup fields are not training features because they lack a complete as-of snapshot contract.
 
 Configure a local environment without committing secrets:
 
@@ -189,7 +192,19 @@ Runtime loading requires `model_bundle.joblib` and `model_bundle.sha256`; keep t
 
 The holdout contract stores row-key manifests, chronological boundaries and content hashes. Later rows after the test window do not silently move the evaluation set. Missing, changed or newly inserted historical rows fail closed. Creating another holdout requires a new evaluation version and `allow_new_evaluation=True` through the training API. That evaluation version becomes the persisted model version; the trainer software version is recorded separately.
 
-`seed_accuracy.py` requires the complete verified bundle, prints its frozen holdout report and does not insert retrospective rows into live logs. The checked-in rolling report’s “v2” label names that report configuration; generated bundles currently default to evaluation/model version `3.1.0`. They are different identifiers.
+`seed_accuracy.py` requires the complete verified bundle, prints its frozen holdout report and does not insert retrospective rows into live logs. The checked-in rolling report’s “v2” label names that report configuration; generated bundles currently default to evaluation/model version `4.0.0`. They are different identifiers.
+
+### Reproducible public-data benchmark
+
+The benchmark needs network access on first run but no API key or database. Downloads are cached in the ignored `data/` directory and verified against pinned SHA-256 hashes; a revised upstream file fails closed unless `--allow-unpinned` is passed.
+
+```bash
+make benchmark                 # Premier League, test seasons 2022-23 to 2025-26
+make benchmark LEAGUE=SP1      # E0, SP1, I1, D1 or F1
+uv run --locked python -m evaluation.rolling --league D1 --history-start 2019 --test-seasons 2024 2025
+```
+
+Each run writes a Markdown table and JSON report with per-fold accuracy, log loss, Brier score, training-prior baselines, the rating-only Poisson score and normalized bookmaker closing probabilities.
 
 ### Backtesting is not live forecasting
 
@@ -251,7 +266,7 @@ The API listens on `http://127.0.0.1:8000`; interactive documentation is at `htt
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl 'http://127.0.0.1:8000/predictions/upcoming?run_kind=live&limit=20'
-curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-stacked-xgboost&model_version=3.1.0&artifact_id=<bundle-build-id>'
+curl 'http://127.0.0.1:8000/metrics?run_kind=live&model_name=temporal-rating-stack&model_version=4.0.0&artifact_id=<bundle-build-id>'
 ```
 
 CORS and mutation endpoints are disabled by default. CORS requires an explicit `CORS_ORIGINS` allowlist; wildcard origins are rejected. Mutation access requires the enable flag, a key of at least 32 characters and a matching Bearer token.
@@ -321,7 +336,8 @@ Synthetic rows use fictional team names, `source=synthetic-demo`, `model_name=sy
 - Live accuracy alone does not measure probability quality, and the API does not expose log loss, Brier score, calibration error or evaluation dates.
 - Expected goals are model estimates, not exact-score forecasts.
 - The scheduler is disabled unless `ENABLE_SCHEDULER=true`.
-- Live feature reconstruction fails closed above 5,000 finished matches until temporal state is persisted.
+- Live feature reconstruction fails closed above 50,000 finished matches until temporal state is persisted; rebuilding about 21,600 matches takes roughly three seconds.
+- Team ratings assume domestic-league data. A team that changes competition across a season break is treated as promoted.
 
 Use this repository for learning, reproducible forecasting experiments and sports analytics. Do not treat its output as a guarantee, financial recommendation, safety-critical signal or substitute for independent judgment. Check data provenance, model identity, sample size and evaluation dates before communicating a result.
 
@@ -333,6 +349,7 @@ dashboard/        Streamlit pages and presentation helpers
 config/           Runtime settings and safety limits
 db/               SQLAlchemy persistence and synthetic demo loader
 docs/             Checked-in evaluation evidence and visual assets
+evaluation/       Reproducible football-data.co.uk benchmark
 features/         Temporal feature engineering
 migrations/       Alembic environment and revision files
 models/           Training, artifact persistence and inference

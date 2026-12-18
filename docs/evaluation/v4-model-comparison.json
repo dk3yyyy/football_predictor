@@ -1,0 +1,488 @@
+{
+  "generated_at_utc": "2026-12-18T17:55:02.941364+00:00",
+  "baseline": {
+    "model_name": "temporal-stacked-xgboost",
+    "trainer_version": "3.1.0",
+    "code_revision": "7551c518cd2cd3ad7ed2d7f04ece6a7e28d4f54a"
+  },
+  "candidate": {
+    "model_name": "temporal-rating-stack",
+    "trainer_version": "4.0.0"
+  },
+  "protocol": "Both models use the same football-data.co.uk files, the same as-of feature pass over 2019-20 onward, train on seasons up to two before the test season, calibrate on the previous season and score the test season once.",
+  "development_seasons": [
+    "2022-23",
+    "2023-24",
+    "2024-25"
+  ],
+  "sealed_seasons": [
+    "2025-26"
+  ],
+  "selection_note": "Candidate settings were chosen on Premier League development seasons (other leagues were checked on the same seasons). 2025-26 was scored once for every league after all choices were frozen.",
+  "rows": [
+    {
+      "league": "E0",
+      "test_season": "2022-23",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5184210526315789,
+        "log_loss": 0.9909005648447865,
+        "multiclass_brier": 0.5915792129613284
+      },
+      "candidate": {
+        "accuracy": 0.5421052631578948,
+        "log_loss": 0.9901514599667505,
+        "multiclass_brier": 0.5905711029241532
+      },
+      "bookmaker": {
+        "accuracy": 0.5529100529100529,
+        "log_loss": 0.9617130042741205,
+        "multiclass_brier": 0.5707805139451884
+      }
+    },
+    {
+      "league": "E0",
+      "test_season": "2023-24",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5763157894736842,
+        "log_loss": 0.9447897484800047,
+        "multiclass_brier": 0.5566630146227559
+      },
+      "candidate": {
+        "accuracy": 0.5842105263157895,
+        "log_loss": 0.9294689356465655,
+        "multiclass_brier": 0.547546351883092
+      },
+      "bookmaker": {
+        "accuracy": 0.5978835978835979,
+        "log_loss": 0.8996837332017044,
+        "multiclass_brier": 0.5259792986681889
+      }
+    },
+    {
+      "league": "E0",
+      "test_season": "2024-25",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5236842105263158,
+        "log_loss": 0.9960174405513511,
+        "multiclass_brier": 0.5956196867379002
+      },
+      "candidate": {
+        "accuracy": 0.5263157894736842,
+        "log_loss": 0.9815426097840498,
+        "multiclass_brier": 0.5864712143188905
+      },
+      "bookmaker": {
+        "accuracy": 0.5555555555555556,
+        "log_loss": 0.9677686847968537,
+        "multiclass_brier": 0.5757747889709252
+      }
+    },
+    {
+      "league": "E0",
+      "test_season": "2025-26",
+      "split": "sealed",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.4842105263157895,
+        "log_loss": 1.0432002521939034,
+        "multiclass_brier": 0.6296391408509128
+      },
+      "candidate": {
+        "accuracy": 0.46578947368421053,
+        "log_loss": 1.0298141360426118,
+        "multiclass_brier": 0.6206702567741951
+      },
+      "bookmaker": {
+        "accuracy": 0.4947089947089947,
+        "log_loss": 1.0131281381814479,
+        "multiclass_brier": 0.608242745873826
+      }
+    },
+    {
+      "league": "SP1",
+      "test_season": "2022-23",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5342105263157895,
+        "log_loss": 0.9922358067474423,
+        "multiclass_brier": 0.5893377762434153
+      },
+      "candidate": {
+        "accuracy": 0.5447368421052632,
+        "log_loss": 0.9979181347874586,
+        "multiclass_brier": 0.5948106315866595
+      },
+      "bookmaker": {
+        "accuracy": 0.5425531914893617,
+        "log_loss": 0.9764035778059224,
+        "multiclass_brier": 0.5811273052608786
+      }
+    },
+    {
+      "league": "SP1",
+      "test_season": "2023-24",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5263157894736842,
+        "log_loss": 0.9908360027602992,
+        "multiclass_brier": 0.5899396306623539
+      },
+      "candidate": {
+        "accuracy": 0.5289473684210526,
+        "log_loss": 0.9794083804073493,
+        "multiclass_brier": 0.5835176075907343
+      },
+      "bookmaker": {
+        "accuracy": 0.5558510638297872,
+        "log_loss": 0.9513464666530966,
+        "multiclass_brier": 0.5656552578283933
+      }
+    },
+    {
+      "league": "SP1",
+      "test_season": "2024-25",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5263157894736842,
+        "log_loss": 0.9942400581010223,
+        "multiclass_brier": 0.5931434858025276
+      },
+      "candidate": {
+        "accuracy": 0.5473684210526316,
+        "log_loss": 0.9769750401961763,
+        "multiclass_brier": 0.5792551651173049
+      },
+      "bookmaker": {
+        "accuracy": 0.5582010582010583,
+        "log_loss": 0.9470433529576539,
+        "multiclass_brier": 0.559939793128142
+      }
+    },
+    {
+      "league": "SP1",
+      "test_season": "2025-26",
+      "split": "sealed",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5447368421052632,
+        "log_loss": 0.9760344982705212,
+        "multiclass_brier": 0.5786130103822145
+      },
+      "candidate": {
+        "accuracy": 0.5184210526315789,
+        "log_loss": 0.9786771911748573,
+        "multiclass_brier": 0.5798308295513588
+      },
+      "bookmaker": {
+        "accuracy": 0.5417789757412399,
+        "log_loss": 0.9646863341942524,
+        "multiclass_brier": 0.571592074279678
+      }
+    },
+    {
+      "league": "I1",
+      "test_season": "2022-23",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.531578947368421,
+        "log_loss": 0.9952374198424287,
+        "multiclass_brier": 0.5927860061732696
+      },
+      "candidate": {
+        "accuracy": 0.5184210526315789,
+        "log_loss": 0.9881210772131211,
+        "multiclass_brier": 0.5890449255304748
+      },
+      "bookmaker": {
+        "accuracy": 0.5212765957446809,
+        "log_loss": 0.9758051702061444,
+        "multiclass_brier": 0.5817565603358685
+      }
+    },
+    {
+      "league": "I1",
+      "test_season": "2023-24",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5236842105263158,
+        "log_loss": 0.990422926902778,
+        "multiclass_brier": 0.5915633038812846
+      },
+      "candidate": {
+        "accuracy": 0.5263157894736842,
+        "log_loss": 0.9938971241835681,
+        "multiclass_brier": 0.5940382690513398
+      },
+      "bookmaker": {
+        "accuracy": 0.5623342175066313,
+        "log_loss": 0.9675445399582423,
+        "multiclass_brier": 0.5769586234581392
+      }
+    },
+    {
+      "league": "I1",
+      "test_season": "2024-25",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5131578947368421,
+        "log_loss": 0.9794209673809812,
+        "multiclass_brier": 0.5854278308899541
+      },
+      "candidate": {
+        "accuracy": 0.5184210526315789,
+        "log_loss": 0.9781730352809517,
+        "multiclass_brier": 0.5857856042678523
+      },
+      "bookmaker": {
+        "accuracy": 0.5394736842105263,
+        "log_loss": 0.9548040161680259,
+        "multiclass_brier": 0.5686791260778989
+      }
+    },
+    {
+      "league": "I1",
+      "test_season": "2025-26",
+      "split": "sealed",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5210526315789473,
+        "log_loss": 1.009841960597305,
+        "multiclass_brier": 0.603767729851451
+      },
+      "candidate": {
+        "accuracy": 0.5289473684210526,
+        "log_loss": 0.9963898616524599,
+        "multiclass_brier": 0.5948724444300868
+      },
+      "bookmaker": {
+        "accuracy": 0.5413333333333333,
+        "log_loss": 0.977442144813098,
+        "multiclass_brier": 0.5827649935348798
+      }
+    },
+    {
+      "league": "D1",
+      "test_season": "2022-23",
+      "split": "development",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.5130718954248366,
+        "log_loss": 1.0080264817849263,
+        "multiclass_brier": 0.6020858336382381
+      },
+      "candidate": {
+        "accuracy": 0.5294117647058824,
+        "log_loss": 1.0027132166074268,
+        "multiclass_brier": 0.599585956342279
+      },
+      "bookmaker": {
+        "accuracy": 0.5361842105263158,
+        "log_loss": 0.9959730934508749,
+        "multiclass_brier": 0.5930176299618939
+      }
+    },
+    {
+      "league": "D1",
+      "test_season": "2023-24",
+      "split": "development",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.5065359477124183,
+        "log_loss": 0.9857650152129966,
+        "multiclass_brier": 0.588913881132806
+      },
+      "candidate": {
+        "accuracy": 0.5228758169934641,
+        "log_loss": 0.9734705356273247,
+        "multiclass_brier": 0.5810533035574302
+      },
+      "bookmaker": {
+        "accuracy": 0.570957095709571,
+        "log_loss": 0.9457335464515677,
+        "multiclass_brier": 0.5592037320167094
+      }
+    },
+    {
+      "league": "D1",
+      "test_season": "2024-25",
+      "split": "development",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.477124183006536,
+        "log_loss": 1.034494528256462,
+        "multiclass_brier": 0.6206318628267408
+      },
+      "candidate": {
+        "accuracy": 0.5196078431372549,
+        "log_loss": 1.0103022836664006,
+        "multiclass_brier": 0.604053441245375
+      },
+      "bookmaker": {
+        "accuracy": 0.5278688524590164,
+        "log_loss": 0.9873543822840559,
+        "multiclass_brier": 0.5896095996821606
+      }
+    },
+    {
+      "league": "D1",
+      "test_season": "2025-26",
+      "split": "sealed",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.5294117647058824,
+        "log_loss": 0.9882418083083021,
+        "multiclass_brier": 0.5873162368582747
+      },
+      "candidate": {
+        "accuracy": 0.5424836601307189,
+        "log_loss": 0.9707666854756476,
+        "multiclass_brier": 0.5751376028907473
+      },
+      "bookmaker": {
+        "accuracy": 0.5662251655629139,
+        "log_loss": 0.9535362219405049,
+        "multiclass_brier": 0.5633307641456691
+      }
+    },
+    {
+      "league": "F1",
+      "test_season": "2022-23",
+      "split": "development",
+      "rows": 380,
+      "baseline": {
+        "accuracy": 0.5052631578947369,
+        "log_loss": 1.0042402430468094,
+        "multiclass_brier": 0.5986597590695737
+      },
+      "candidate": {
+        "accuracy": 0.5157894736842106,
+        "log_loss": 0.9859936245326899,
+        "multiclass_brier": 0.5859804446102856
+      },
+      "bookmaker": {
+        "accuracy": 0.550531914893617,
+        "log_loss": 0.9696896943087082,
+        "multiclass_brier": 0.5762930533995302
+      }
+    },
+    {
+      "league": "F1",
+      "test_season": "2023-24",
+      "split": "development",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.47058823529411764,
+        "log_loss": 1.0462178054077425,
+        "multiclass_brier": 0.630278639992767
+      },
+      "candidate": {
+        "accuracy": 0.4803921568627451,
+        "log_loss": 1.0387542000746377,
+        "multiclass_brier": 0.6250798049986563
+      },
+      "bookmaker": {
+        "accuracy": 0.5116279069767442,
+        "log_loss": 1.0152015344719156,
+        "multiclass_brier": 0.610713361513113
+      }
+    },
+    {
+      "league": "F1",
+      "test_season": "2024-25",
+      "split": "development",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.5522875816993464,
+        "log_loss": 0.9879404446333054,
+        "multiclass_brier": 0.5880555324650604
+      },
+      "candidate": {
+        "accuracy": 0.5588235294117647,
+        "log_loss": 0.971033437532175,
+        "multiclass_brier": 0.5764006851306565
+      },
+      "bookmaker": {
+        "accuracy": 0.555921052631579,
+        "log_loss": 0.9570114156041375,
+        "multiclass_brier": 0.5654975578940552
+      }
+    },
+    {
+      "league": "F1",
+      "test_season": "2025-26",
+      "split": "sealed",
+      "rows": 306,
+      "baseline": {
+        "accuracy": 0.5032679738562091,
+        "log_loss": 0.9962960154942195,
+        "multiclass_brier": 0.5955762416543509
+      },
+      "candidate": {
+        "accuracy": 0.5326797385620915,
+        "log_loss": 1.004763709415766,
+        "multiclass_brier": 0.6012825969508728
+      },
+      "bookmaker": {
+        "accuracy": 0.5424836601307189,
+        "log_loss": 0.9755853570772123,
+        "multiclass_brier": 0.5820163215835285
+      }
+    }
+  ],
+  "pooled": {
+    "development": {
+      "rows": 5330,
+      "baseline": {
+        "accuracy": 0.5210131332082552,
+        "log_loss": 0.994911368880001,
+        "multiclass_brier": 0.5935015024753988
+      },
+      "candidate": {
+        "accuracy": 0.5315196998123828,
+        "log_loss": 0.9856447513044907,
+        "multiclass_brier": 0.5875866973629765
+      },
+      "bookmaker": {
+        "accuracy": 0.5498836856371928,
+        "log_loss": 0.963803881207865,
+        "multiclass_brier": 0.5726903672822862
+      },
+      "candidate_better_log_loss": 13,
+      "candidate_better_accuracy": 14,
+      "folds": 15
+    },
+    "sealed": {
+      "rows": 1752,
+      "baseline": {
+        "accuracy": 0.5165525114155252,
+        "log_loss": 1.0036060070131445,
+        "multiclass_brier": 0.5996190943133579
+      },
+      "candidate": {
+        "accuracy": 0.5159817351598174,
+        "log_loss": 0.9967849044562475,
+        "multiclass_brier": 0.5948781523051822
+      },
+      "bookmaker": {
+        "accuracy": 0.5358658653538856,
+        "log_loss": 0.9779159347666465,
+        "multiclass_brier": 0.5823425441978997
+      },
+      "candidate_better_log_loss": 3,
+      "candidate_better_accuracy": 3,
+      "folds": 5
+    }
+  }
+}

@@ -27,7 +27,8 @@ MAX_DATE_RANGE_DAYS = 366
 MAX_PREDICTION_BATCH_SIZE = 100
 MAX_BACKFILL_SEASONS = 10
 # Live inference fails closed above this ceiling until temporal feature state is checkpointed.
-MAX_FEATURE_HISTORY_MATCHES = 5_000
+# Feature building is linear in history size: ~3 s for 21,600 matches (five leagues, 12 seasons).
+MAX_FEATURE_HISTORY_MATCHES = 50_000
 
 
 def season_start_year(today: date | None = None, rollover_month: int = 7) -> int:

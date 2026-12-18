@@ -23,6 +23,10 @@ from features.pipeline import FeaturePipeline
 from models.predict import get_predictions
 from scheduler import JobExecutionError, job_squad_stats
 
+# Live rows require created_at (wall clock) strictly before kickoff, so fixture kickoffs are
+# anchored to today instead of a calendar date that eventually slips into the past.
+FUTURE_KICKOFF = pd.Timestamp.now(tz="UTC").floor("D") + pd.Timedelta(days=60, hours=15)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -80,7 +84,7 @@ class _Pipeline:
                     "source": "fixture",
                     "home_team_name": "Home",
                     "away_team_name": "Away",
-                    "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
+                    "utc_date": FUTURE_KICKOFF,
                     "feature_data_cutoff": pd.Timestamp(self.cutoff),
                     "league_key": "premier_league",
                     "rating": 1.0,
@@ -588,5 +592,5 @@ def test_documentation_and_dependencies_match_current_contract() -> None:
     assert not any(
         dependency.startswith("lxml") for dependency in config["project"]["dependencies"]
     )
-    assert config["build-system"]["requires"] == ["setuptools==83.0.0"]
-    assert "setuptools==83.0.0" in config["project"]["optional-dependencies"]["dev"]
+    assert config["build-system"]["requires"] == ["setuptools==84.2.1"]
+    assert "setuptools==84.2.1" in config["project"]["optional-dependencies"]["dev"]

@@ -123,7 +123,7 @@ class MetricsParameters(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    model_name: ModelName = "temporal-stacked-xgboost"
+    model_name: ModelName = "temporal-rating-stack"
     model_version: ModelVersion
     artifact_id: ArtifactId
     run_kind: EvaluationRunKind = "live"

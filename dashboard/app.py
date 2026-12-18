@@ -749,7 +749,8 @@ else:
         This project treats football forecasting as a temporal sports-analytics problem.
 
         1. Historical matches are ordered by kickoff time.
-        2. Features use information available before each kickoff.
+        2. Features use information available before each kickoff, including online
+           attack/defence and Elo ratings with promoted-team priors.
         3. Goal-model stacking uses expanding-window out-of-fold predictions.
         4. Outcome probabilities are calibrated on a separate chronological window.
         5. A final chronological holdout remains untouched until evaluation.
@@ -767,6 +768,6 @@ else:
     )
     st.warning(RESPONSIBLE_USE)
     st.caption(
-        "Stack: Python, pandas, scikit-learn, XGBoost, SQLAlchemy, FastAPI and Streamlit. "
+        "Stack: Python, pandas, scikit-learn, SQLAlchemy, FastAPI and Streamlit. "
         "See README.md for setup, data provenance and test commands."
     )

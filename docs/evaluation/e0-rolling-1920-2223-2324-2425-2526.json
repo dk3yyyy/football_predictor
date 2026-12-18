@@ -1,0 +1,610 @@
+{
+  "generated_at_utc": "2026-12-18T17:52:54.884803+00:00",
+  "model_name": "temporal-rating-stack",
+  "trainer_version": "4.0.0",
+  "league": "E0",
+  "league_name": "Premier League",
+  "protocol": "Expanding-window season folds: train from the history start to two seasons before the test season, calibrate on the previous season, score the test season once.",
+  "history_start": "2019-20",
+  "sources": [
+    {
+      "season": "2019-20",
+      "url": "https://www.football-data.co.uk/mmz4281/1920/E0.csv",
+      "sha256": "100037618b94f94057400bb02bf6bac4ef74ddaa58cde4b38370839c39caee61",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2020-21",
+      "url": "https://www.football-data.co.uk/mmz4281/2021/E0.csv",
+      "sha256": "5afe63f69401457b8354eaacee24f9a3e520b3c3af6329564a9783e20d789c62",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2021-22",
+      "url": "https://www.football-data.co.uk/mmz4281/2122/E0.csv",
+      "sha256": "335afcbabeb2939fa10ab39ba3e8215072d0b577cb8d0705c1e44c56e934e703",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2022-23",
+      "url": "https://www.football-data.co.uk/mmz4281/2223/E0.csv",
+      "sha256": "8442792d3b614c94ea3cf381bd2736805889cc1713169035368fff19c3d02380",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2023-24",
+      "url": "https://www.football-data.co.uk/mmz4281/2324/E0.csv",
+      "sha256": "b2e057b0ed959f198b0f63d2391c01239f3608e6de5db68edab3f88e04d07ff3",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2024-25",
+      "url": "https://www.football-data.co.uk/mmz4281/2425/E0.csv",
+      "sha256": "d0c8ce4a96d886cf60cf101f570f4a3893844226f91c7bd769eb568c49edbfa4",
+      "pinned": true,
+      "rows": 380
+    },
+    {
+      "season": "2025-26",
+      "url": "https://www.football-data.co.uk/mmz4281/2526/E0.csv",
+      "sha256": "3e3a8352f9ada6789c508d6ca184424421fed56a30400904a4a327c583407e62",
+      "pinned": true,
+      "rows": 380
+    }
+  ],
+  "folds": [
+    {
+      "name": "test-2022-23",
+      "train_seasons": [
+        "2019-20",
+        "2020-21"
+      ],
+      "calibration_season": "2021-22",
+      "test_season": "2022-23",
+      "train_rows": 760,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2021-05-23T15:00:00+00:00",
+      "test_start": "2022-08-05T19:00:00+00:00",
+      "test_end": "2023-05-28T15:30:00+00:00",
+      "holdout_row_key_hash": "53a1145c1cc2d0fd28b03a7550b19cce2d849d26f6d5dc701a7b9c7e25e3a82c",
+      "model": {
+        "sample_count": 380,
+        "accuracy": 0.5421052631578948,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9901514599667505,
+        "multiclass_brier": 0.5905711029241532,
+        "majority_accuracy": 0.4842105263157895,
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.07041718184484992,
+            "DRAW": 0.005941219348565219,
+            "HOME": 0.06327402420576839
+          },
+          "maximum_ece": 0.07041718184484992
+        }
+      },
+      "classifier_only": {
+        "sample_count": 380,
+        "accuracy": 0.5421052631578948,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9902987822683383,
+        "multiclass_brier": 0.5911809514755005,
+        "majority_accuracy": 0.4842105263157895,
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.060926270180544945,
+            "DRAW": 0.011784404185235759,
+            "HOME": 0.059279933357977654
+          },
+          "maximum_ece": 0.060926270180544945
+        }
+      },
+      "poisson_only": {
+        "sample_count": 380,
+        "accuracy": 0.5342105263157895,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 1.0048828936556153,
+        "multiclass_brier": 0.5993048770290833,
+        "majority_accuracy": 0.4842105263157895,
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.08171631471165995,
+            "DRAW": 0.02083279109483231,
+            "HOME": 0.08548356667911917
+          },
+          "maximum_ece": 0.08548356667911917
+        }
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          109,
+          87,
+          184
+        ],
+        "accuracy": 0.5529100529100529,
+        "accuracy_sample_count": 378,
+        "abstention_count": 2,
+        "accuracy_coverage": 0.9947368421052631,
+        "log_loss": 0.9617130042741205,
+        "multiclass_brier": 0.5707805139451884,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.036106444461808565,
+            "DRAW": 0.02433548669158187,
+            "HOME": 0.07219481758485485
+          },
+          "maximum_ece": 0.07219481758485485
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.48148148148148145,
+        "majority_accuracy_sample_count": 378,
+        "training_class_priors": [
+          0.3539473684210526,
+          0.23026315789473684,
+          0.41578947368421054
+        ],
+        "prior_log_loss": 1.059064519048961,
+        "prior_multiclass_brier": 0.640031163434903,
+        "priced_coverage": 1.0,
+        "sources": [
+          "bet365-closing"
+        ]
+      }
+    },
+    {
+      "name": "test-2023-24",
+      "train_seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22"
+      ],
+      "calibration_season": "2022-23",
+      "test_season": "2023-24",
+      "train_rows": 1140,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2022-05-22T15:00:00+00:00",
+      "test_start": "2023-08-11T19:00:00+00:00",
+      "test_end": "2024-05-19T15:00:00+00:00",
+      "holdout_row_key_hash": "c3502e81d2ba0c84e64b025af0dbf7995697dc10230bd06112976264e5003ad6",
+      "model": {
+        "sample_count": 380,
+        "accuracy": 0.5842105263157895,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9294689356465655,
+        "multiclass_brier": 0.547546351883092,
+        "majority_accuracy": 0.4605263157894737,
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.04212449438018572,
+            "DRAW": 0.013676925839239854,
+            "HOME": 0.047166124846478676
+          },
+          "maximum_ece": 0.047166124846478676
+        }
+      },
+      "classifier_only": {
+        "sample_count": 380,
+        "accuracy": 0.5684210526315789,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9538724118822715,
+        "multiclass_brier": 0.565185724378209,
+        "majority_accuracy": 0.4605263157894737,
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.0709630798107905,
+            "DRAW": 0.015405210352029812,
+            "HOME": 0.06707338995870475
+          },
+          "maximum_ece": 0.0709630798107905
+        }
+      },
+      "poisson_only": {
+        "sample_count": 380,
+        "accuracy": 0.5868421052631579,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9224236097116587,
+        "multiclass_brier": 0.5432900945741144,
+        "majority_accuracy": 0.4605263157894737,
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.049367539350624406,
+            "DRAW": 0.0034818128792103694,
+            "HOME": 0.039949367468109696
+          },
+          "maximum_ece": 0.049367539350624406
+        }
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          123,
+          82,
+          175
+        ],
+        "accuracy": 0.5978835978835979,
+        "accuracy_sample_count": 378,
+        "abstention_count": 2,
+        "accuracy_coverage": 0.9947368421052631,
+        "log_loss": 0.8996837332017044,
+        "multiclass_brier": 0.5259792986681889,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.05679171411091652,
+            "DRAW": 0.01031535442450115,
+            "HOME": 0.06001863441537268
+          },
+          "maximum_ece": 0.06001863441537268
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4603174603174603,
+        "majority_accuracy_sample_count": 378,
+        "training_class_priors": [
+          0.34912280701754383,
+          0.2307017543859649,
+          0.4201754385964912
+        ],
+        "prior_log_loss": 1.056420826032034,
+        "prior_multiclass_brier": 0.6390766389658358,
+        "priced_coverage": 1.0,
+        "sources": [
+          "bet365-closing"
+        ]
+      }
+    },
+    {
+      "name": "test-2024-25",
+      "train_seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22",
+        "2022-23"
+      ],
+      "calibration_season": "2023-24",
+      "test_season": "2024-25",
+      "train_rows": 1520,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2023-05-28T15:30:00+00:00",
+      "test_start": "2024-08-16T19:00:00+00:00",
+      "test_end": "2025-05-25T15:00:00+00:00",
+      "holdout_row_key_hash": "45a3a2f85ee19697547e9c8059a961ab364d1e5357260e5f1a552f0f79bb937a",
+      "model": {
+        "sample_count": 380,
+        "accuracy": 0.5263157894736842,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9815426097840498,
+        "multiclass_brier": 0.5864712143188905,
+        "majority_accuracy": 0.40789473684210525,
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.0304137990041749,
+            "DRAW": 0.029915232136520323,
+            "HOME": 0.05003254042284399
+          },
+          "maximum_ece": 0.05003254042284399
+        }
+      },
+      "classifier_only": {
+        "sample_count": 380,
+        "accuracy": 0.5157894736842106,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9928951822586068,
+        "multiclass_brier": 0.5954119505239008,
+        "majority_accuracy": 0.40789473684210525,
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.04439070138548641,
+            "DRAW": 0.028711518930147673,
+            "HOME": 0.07860047178759938
+          },
+          "maximum_ece": 0.07860047178759938
+        }
+      },
+      "poisson_only": {
+        "sample_count": 380,
+        "accuracy": 0.5157894736842106,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 0.9777134063287223,
+        "multiclass_brier": 0.5839264925448292,
+        "majority_accuracy": 0.40789473684210525,
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.048444177174230996,
+            "DRAW": 0.025225775809444358,
+            "HOME": 0.04659712221624293
+          },
+          "maximum_ece": 0.048444177174230996
+        }
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          132,
+          93,
+          155
+        ],
+        "accuracy": 0.5555555555555556,
+        "accuracy_sample_count": 378,
+        "abstention_count": 2,
+        "accuracy_coverage": 0.9947368421052631,
+        "log_loss": 0.9677686847968537,
+        "multiclass_brier": 0.5757747889709252,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.05489370116466815,
+            "DRAW": 0.01451313887517508,
+            "HOME": 0.047918296483743204
+          },
+          "maximum_ece": 0.05489370116466815
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.4074074074074074,
+        "majority_accuracy_sample_count": 378,
+        "training_class_priors": [
+          0.3335526315789474,
+          0.23026315789473684,
+          0.4361842105263158
+        ],
+        "prior_log_loss": 1.0792251945776732,
+        "prior_multiclass_brier": 0.6542615997229916,
+        "priced_coverage": 1.0,
+        "sources": [
+          "bet365-closing"
+        ]
+      }
+    },
+    {
+      "name": "test-2025-26",
+      "train_seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22",
+        "2022-23",
+        "2023-24"
+      ],
+      "calibration_season": "2024-25",
+      "test_season": "2025-26",
+      "train_rows": 1900,
+      "calibration_rows": 380,
+      "test_rows": 380,
+      "train_end": "2024-05-19T15:00:00+00:00",
+      "test_start": "2025-08-15T19:00:00+00:00",
+      "test_end": "2026-05-24T15:00:00+00:00",
+      "holdout_row_key_hash": "b2011bcccc151d3666c6148ae5a6aa86c6153401b0d509c3968da4bdf6b83ebd",
+      "model": {
+        "sample_count": 380,
+        "accuracy": 0.46578947368421053,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 1.0298141360426118,
+        "multiclass_brier": 0.6206702567741951,
+        "majority_accuracy": 0.4263157894736842,
+        "prior_log_loss": 1.0855216576138977,
+        "prior_multiclass_brier": 0.6567113573407203,
+        "class_support": [
+          114,
+          104,
+          162
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.05375308216526447,
+            "DRAW": 0.036637961129816966,
+            "HOME": 0.03817960013186931
+          },
+          "maximum_ece": 0.05375308216526447
+        }
+      },
+      "classifier_only": {
+        "sample_count": 380,
+        "accuracy": 0.4763157894736842,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 1.0327192059922055,
+        "multiclass_brier": 0.6221472802468219,
+        "majority_accuracy": 0.4263157894736842,
+        "prior_log_loss": 1.0855216576138977,
+        "prior_multiclass_brier": 0.6567113573407203,
+        "class_support": [
+          114,
+          104,
+          162
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.07037828016265504,
+            "DRAW": 0.03691027023559062,
+            "HOME": 0.05792706285275175
+          },
+          "maximum_ece": 0.07037828016265504
+        }
+      },
+      "poisson_only": {
+        "sample_count": 380,
+        "accuracy": 0.46842105263157896,
+        "accuracy_sample_count": 380,
+        "abstention_count": 0,
+        "log_loss": 1.0358562874927704,
+        "multiclass_brier": 0.6243759296995611,
+        "majority_accuracy": 0.4263157894736842,
+        "prior_log_loss": 1.0855216576138977,
+        "prior_multiclass_brier": 0.6567113573407203,
+        "class_support": [
+          114,
+          104,
+          162
+        ],
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.043804508545505855,
+            "DRAW": 0.03802522509547246,
+            "HOME": 0.06268277709147094
+          },
+          "maximum_ece": 0.06268277709147094
+        }
+      },
+      "bookmaker": {
+        "sample_count": 380,
+        "class_support": [
+          114,
+          104,
+          162
+        ],
+        "accuracy": 0.4947089947089947,
+        "accuracy_sample_count": 378,
+        "abstention_count": 2,
+        "accuracy_coverage": 0.9947368421052631,
+        "log_loss": 1.0131281381814479,
+        "multiclass_brier": 0.608242745873826,
+        "calibration": {
+          "bins": 10,
+          "classwise_ece": {
+            "AWAY": 0.032073125242998,
+            "DRAW": 0.027886529964102395,
+            "HOME": 0.04592821894121284
+          },
+          "maximum_ece": 0.04592821894121284
+        },
+        "majority_class": 2,
+        "majority_accuracy": 0.42328042328042326,
+        "majority_accuracy_sample_count": 378,
+        "training_class_priors": [
+          0.33157894736842103,
+          0.22736842105263158,
+          0.44105263157894736
+        ],
+        "prior_log_loss": 1.0855216576138977,
+        "prior_multiclass_brier": 0.6567113573407203,
+        "priced_coverage": 1.0,
+        "sources": [
+          "bet365-closing"
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "total_test_rows": 1520,
+    "model": {
+      "accuracy": 0.5296052631578947,
+      "log_loss": 0.9827442853599944,
+      "multiclass_brier": 0.5863147314750827
+    },
+    "classifier_only": {
+      "accuracy": 0.5256578947368421,
+      "log_loss": 0.9924463956003556,
+      "multiclass_brier": 0.5934814766561081
+    },
+    "poisson_only": {
+      "accuracy": 0.5263157894736842,
+      "log_loss": 0.9852190492971917,
+      "multiclass_brier": 0.587724348461897
+    },
+    "bookmaker": {
+      "accuracy": 0.5502645502645502,
+      "log_loss": 0.9605733901135316,
+      "multiclass_brier": 0.5701943368645321
+    },
+    "baselines": {
+      "majority_accuracy": 0.44473684210526315,
+      "prior_log_loss": 1.0700580493181415,
+      "prior_multiclass_brier": 0.6475201898661127
+    },
+    "folds_beating_bookmaker_log_loss": 0,
+    "folds_beating_prior_log_loss": 4
+  }
+}
