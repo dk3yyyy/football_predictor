@@ -283,6 +283,8 @@ def test_checked_in_league_reports_cover_development_and_sealed_seasons(league: 
     assert report["summary"]["folds_beating_prior_log_loss"] == 4
 
 
+# The tiny synthetic calibration window has few draws; sklearn warns about its own CV folds.
+@pytest.mark.filterwarnings("ignore:The least populated class in y:UserWarning")
 def test_default_estimators_train_persist_and_serve_end_to_end(tmp_path: Path) -> None:
     from features.pipeline import RATING_FEATURES, FeaturePipeline
     from models.predict import get_predictions

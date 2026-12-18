@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "football-predictor"
 version = "3.0.0"
 description = "Football match outcome prediction pipeline"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.11.5,<3.15"
 dependencies = [
     "alembic>=1.14.0",
     "requests>=2.28.0",

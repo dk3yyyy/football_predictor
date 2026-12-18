@@ -63,7 +63,7 @@ This path needs no credentials or network access. It creates four fictional fixt
 
 ### Make
 
-Install Python `>=3.11,<3.15`, Git, Make and [uv](https://docs.astral.sh/uv/getting-started/installation/):
+Install Python `>=3.11.5,<3.15`, Git, Make and [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
 git clone https://github.com/dk3yyyy/football_predictor.git
