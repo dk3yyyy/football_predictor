@@ -289,9 +289,10 @@ def render_page_header(
     scope: PredictionScope | None = None,
     *,
     context: str | None = None,
+    model_label: str | None = None,
 ) -> None:
     run_kind = scope.run_kind.replace("_", " ").title() if scope else "Local workspace"
-    model = scope.model_version if scope else "No model selected"
+    model = model_label or (scope.model_version if scope else "No model selected")
     context_label = context or run_kind
     st.markdown(
         f"""
@@ -584,18 +585,25 @@ elif page == "Upcoming forecasts":
     st.warning(RESPONSIBLE_USE)
 
 elif page == "Evaluation":
+    evaluation_bundle = None
+    try:
+        from models.train import load_model_bundle
+
+        evaluation_bundle = load_model_bundle()
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        logger.info("Model bundle unavailable for dashboard evaluation: %s", exc)
     render_page_header(
         "Model assurance / Holdout",
         "Frozen chronological evaluation.",
         "The model bundle is the authoritative retrospective artifact; live, backtest and demo rows never enter this report.",
         context="Backtest evidence",
+        model_label=(
+            str(evaluation_bundle.metadata.get("model_version"))
+            if evaluation_bundle is not None
+            else "No bundle"
+        ),
     )
-    try:
-        from models.train import load_model_bundle
-
-        bundle = load_model_bundle()
-    except (FileNotFoundError, OSError, ValueError) as exc:
-        logger.info("Model bundle unavailable for dashboard evaluation: %s", exc)
+    if evaluation_bundle is None:
         st.info(
             "No evaluated model bundle is available. The offline demo does not create performance "
             "evidence. To run a real retrospective evaluation, load historical data, train the "
@@ -607,6 +615,7 @@ elif page == "Evaluation":
             language="bash",
         )
     else:
+        bundle = evaluation_bundle
         if is_synthetic_bundle(bundle.metadata):
             st.warning(
                 "SYNTHETIC/DEMO MODEL BUNDLE · Holdout metrics are suppressed because this "
@@ -749,7 +758,8 @@ else:
         This project treats football forecasting as a temporal sports-analytics problem.
 
         1. Historical matches are ordered by kickoff time.
-        2. Features use information available before each kickoff.
+        2. Features use information available before each kickoff, including online
+           attack/defence and Elo ratings with promoted-team priors.
         3. Goal-model stacking uses expanding-window out-of-fold predictions.
         4. Outcome probabilities are calibrated on a separate chronological window.
         5. A final chronological holdout remains untouched until evaluation.
@@ -767,6 +777,6 @@ else:
     )
     st.warning(RESPONSIBLE_USE)
     st.caption(
-        "Stack: Python, pandas, scikit-learn, XGBoost, SQLAlchemy, FastAPI and Streamlit. "
+        "Stack: Python, pandas, scikit-learn, SQLAlchemy, FastAPI and Streamlit. "
         "See README.md for setup, data provenance and test commands."
     )

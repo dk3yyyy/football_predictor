@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections import defaultdict, deque
 from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,6 +26,50 @@ CANONICAL_REQUIRED = {
     "away_team_name",
     "status",
 }
+
+
+@dataclass(frozen=True)
+class RatingConfig:
+    """Hyper-parameters for the online team-strength ratings.
+
+    Values were selected on the 2022-23 to 2024-25 Premier League folds and checked on
+    La Liga, Serie A, Bundesliga and Ligue 1 before a single confirmation run on the
+    sealed 2025-26 season (see ``docs/evaluation``).
+    """
+
+    attack_defence_step: float = 0.02
+    league_step: float = 0.002
+    promoted_rate_penalty: float = 0.30
+    season_rate_regression: float = 0.15
+    elo_k: float = 20.0
+    elo_home_advantage: float = 60.0
+    promoted_elo_penalty: float = 80.0
+    form_half_life_matches: float = 8.0
+    initial_league_goals: float = 1.35
+    initial_home_goal_ratio: float = 1.25
+    season_gap_days: float = 45.0
+    absence_days: float = 200.0
+    active_window_days: float = 400.0
+    established_competition_days: float = 300.0
+
+    def as_dict(self) -> dict[str, float]:
+        return asdict(self)
+
+
+DEFAULT_RATING_CONFIG = RatingConfig()
+RATING_FEATURES = [
+    "rating_home_goals",
+    "rating_away_goals",
+    "rating_goal_log_ratio",
+    "rating_elo_diff",
+    "rating_elo_home_expectancy",
+    "home_ew_goals_for",
+    "home_ew_goals_against",
+    "home_ew_points",
+    "away_ew_goals_for",
+    "away_ew_goals_against",
+    "away_ew_points",
+]
 
 
 class FeatureHistoryLimitExceeded(RuntimeError):
@@ -143,6 +189,20 @@ class FeaturePipeline:
             raise ValueError("winner conflicts with full-time goals")
 
     @staticmethod
+    def _kickoff_batches(
+        frame: pd.DataFrame,
+    ) -> Iterable[tuple[pd.Timestamp, list[dict[str, Any]]]]:
+        """Yield chronological kickoff groups as plain records.
+
+        Converting the frame once avoids a per-group ``DataFrame.to_dict`` call, which
+        dominated feature-building time on large histories. Row order inside each group
+        matches ``groupby(sort=True)``.
+        """
+        records = frame.to_dict("records")
+        for kickoff, positions in frame.groupby("utc_date", sort=True).indices.items():
+            yield kickoff, [records[position] for position in positions]
+
+    @staticmethod
     def _points(winner: str, *, home: bool) -> float:
         if winner == "DRAW":
             return 1.0
@@ -187,8 +247,8 @@ class FeaturePipeline:
         last_kickoff: dict[str, pd.Timestamp] = {}
         features: dict[str, dict[str, float]] = {}
 
-        for kickoff, batch in frame.groupby("utc_date", sort=True):
-            for row in batch.to_dict("records"):
+        for kickoff, batch in self._kickoff_batches(frame):
+            for row in batch:
                 feature_row: dict[str, float] = {}
                 for side, venue in (("home", "home"), ("away", "away")):
                     team = str(row[f"{side}_team_name"])
@@ -208,7 +268,7 @@ class FeaturePipeline:
                     feature_row[f"{side}_{venue}_count"] = float(len(venue_points))
                 features[row["row_key"]] = feature_row
 
-            for row in batch.to_dict("records"):
+            for row in batch:
                 if not self._has_finished_result(row):
                     continue
                 for side, other_side, venue, is_home in (
@@ -249,8 +309,8 @@ class FeaturePipeline:
         )
         features: dict[str, dict[str, float]] = {}
 
-        for _kickoff, batch in frame.groupby("utc_date", sort=True):
-            for row in batch.to_dict("records"):
+        for _kickoff, batch in self._kickoff_batches(frame):
+            for row in batch:
                 home = str(row["home_team_name"])
                 away = str(row["away_team_name"])
                 prior = histories[self._pair_key(home, away)]
@@ -268,7 +328,7 @@ class FeaturePipeline:
                     "h2h_draws": draws / count if count else np.nan,
                     "h2h_count": float(count),
                 }
-            for row in batch.to_dict("records"):
+            for row in batch:
                 if self._has_finished_result(row):
                     pair = self._pair_key(str(row["home_team_name"]), str(row["away_team_name"]))
                     histories[pair].append(row)
@@ -295,9 +355,9 @@ class FeaturePipeline:
         ratings: dict[str, float] = defaultdict(lambda: initial_elo)
         features: dict[str, dict[str, float]] = {}
 
-        for _kickoff, batch in frame.groupby("utc_date", sort=True):
+        for _kickoff, batch in self._kickoff_batches(frame):
             deltas: dict[str, float] = defaultdict(float)
-            for row in batch.to_dict("records"):
+            for row in batch:
                 home = str(row["home_team_name"])
                 away = str(row["away_team_name"])
                 home_elo = ratings[home]
@@ -323,11 +383,214 @@ class FeaturePipeline:
             feature_df.reset_index(), on="row_key", how="left", validate="one_to_one"
         )
 
+    def compute_team_ratings(
+        self, df: pd.DataFrame, config: RatingConfig = DEFAULT_RATING_CONFIG
+    ) -> pd.DataFrame:
+        """Emit pre-match online team-strength ratings, then update once per finished match.
+
+        Three as-of signals share one chronological pass:
+
+        * attack/defence ratings on the log goal-rate scale (an online Poisson model with a
+          learned per-competition base rate and home advantage), giving expected goals;
+        * an Elo rating with home advantage and a goal-margin multiplier;
+        * exponentially weighted goals for/against and points.
+
+        Teams that are new to the data, return after a long absence, or change competition
+        across a season break start from the competition mean minus a promoted-team penalty
+        once that competition has a season of history. Every other team is pulled part of
+        the way back towards its competition mean at each season break.
+        """
+        frame = self.canonicalize_matches(df)
+        if frame.empty:
+            for column in RATING_FEATURES:
+                frame[column] = pd.Series(dtype=float)
+            return frame
+        elo: dict[str, float] = {}
+        attack: dict[str, float] = {}
+        defence: dict[str, float] = {}
+        last_seen: dict[str, pd.Timestamp] = {}
+        competition_of: dict[str, str] = {}
+        competition_first: dict[str, pd.Timestamp] = {}
+        league_state: dict[str, list[float]] = {}
+        form: dict[str, dict[str, float]] = {}
+        decay = 0.5 ** (1.0 / config.form_half_life_matches)
+        day = 86400.0
+
+        homes = frame["home_team_name"].astype(str).to_numpy()
+        aways = frame["away_team_name"].astype(str).to_numpy()
+        competitions = (
+            frame["competition_id"].astype("string").fillna("unknown").astype(str).to_numpy()
+        )
+        row_keys = frame["row_key"].to_numpy()
+        home_goals = pd.to_numeric(
+            frame.get("home_goals_ft", pd.Series(np.nan, index=frame.index)), errors="coerce"
+        ).to_numpy()
+        away_goals = pd.to_numeric(
+            frame.get("away_goals_ft", pd.Series(np.nan, index=frame.index)), errors="coerce"
+        ).to_numpy()
+        winners = frame.get("winner", pd.Series(pd.NA, index=frame.index))
+        finished_mask = (
+            frame["status"].eq("FINISHED").to_numpy(dtype=bool)
+            & winners.isin(VALID_WINNERS).to_numpy(dtype=bool)
+            & np.isfinite(home_goals)
+            & np.isfinite(away_goals)
+        )
+        features: dict[str, dict[str, float]] = {}
+
+        def active_pool(competition: str, kickoff: pd.Timestamp, exclude: str) -> list[str]:
+            return [
+                team
+                for team, seen in last_seen.items()
+                if team != exclude
+                and competition_of.get(team) == competition
+                and (kickoff - seen).total_seconds() / day < config.active_window_days
+            ]
+
+        for kickoff, positions in frame.groupby("utc_date", sort=True).indices.items():
+            for position in positions:
+                competition = competitions[position]
+                competition_first.setdefault(competition, kickoff)
+                league_state.setdefault(
+                    competition,
+                    [
+                        math.log(config.initial_league_goals),
+                        math.log(config.initial_home_goal_ratio),
+                    ],
+                )
+                established = (
+                    kickoff - competition_first[competition]
+                ).total_seconds() / day > config.established_competition_days
+                for team in (homes[position], aways[position]):
+                    previous = last_seen.get(team)
+                    gap = (
+                        (kickoff - previous).total_seconds() / day if previous is not None else None
+                    )
+                    switched = competition_of.get(team) != competition
+                    if (
+                        gap is None
+                        or gap > config.absence_days
+                        or (switched and gap > config.season_gap_days)
+                    ):
+                        pool = active_pool(competition, kickoff, team)
+                        if established and pool:
+                            elo[team] = float(np.mean([elo[x] for x in pool])) - (
+                                config.promoted_elo_penalty
+                            )
+                            attack[team] = float(np.mean([attack[x] for x in pool])) - (
+                                config.promoted_rate_penalty
+                            )
+                            defence[team] = float(np.mean([defence[x] for x in pool])) - (
+                                config.promoted_rate_penalty
+                            )
+                        else:
+                            elo[team], attack[team], defence[team] = 1500.0, 0.0, 0.0
+                        form.pop(team, None)
+                    elif gap > config.season_gap_days:
+                        pool = active_pool(competition, kickoff, "")
+                        mean_attack = float(np.mean([attack[x] for x in pool]))
+                        mean_defence = float(np.mean([defence[x] for x in pool]))
+                        keep = 1.0 - config.season_rate_regression
+                        attack[team] = mean_attack + (attack[team] - mean_attack) * keep
+                        defence[team] = mean_defence + (defence[team] - mean_defence) * keep
+                    competition_of[team] = competition
+                    last_seen[team] = kickoff
+
+            pending: list[tuple[str, str, str, float, float, float, float, float]] = []
+            for position in positions:
+                home, away = homes[position], aways[position]
+                base, home_advantage = league_state[competitions[position]]
+                home_expectancy = 1.0 / (
+                    1.0 + 10 ** ((elo[away] - elo[home] - config.elo_home_advantage) / 400.0)
+                )
+                home_rate = math.exp(base + home_advantage + attack[home] - defence[away])
+                away_rate = math.exp(base + attack[away] - defence[home])
+                row: dict[str, float] = {
+                    "rating_home_goals": home_rate,
+                    "rating_away_goals": away_rate,
+                    "rating_goal_log_ratio": math.log(home_rate / away_rate),
+                    "rating_elo_diff": elo[home] - elo[away],
+                    "rating_elo_home_expectancy": home_expectancy,
+                }
+                for side, team in (("home", home), ("away", away)):
+                    state = form.get(team)
+                    for name in ("goals_for", "goals_against", "points"):
+                        row[f"{side}_ew_{name}"] = (
+                            state[name] / state["weight"] if state else np.nan
+                        )
+                features[row_keys[position]] = row
+                if finished_mask[position]:
+                    pending.append(
+                        (
+                            home,
+                            away,
+                            competitions[position],
+                            float(home_goals[position]),
+                            float(away_goals[position]),
+                            home_expectancy,
+                            home_rate,
+                            away_rate,
+                        )
+                    )
+
+            for (
+                home,
+                away,
+                competition,
+                scored,
+                conceded,
+                expectancy,
+                home_rate,
+                away_rate,
+            ) in pending:
+                result = 1.0 if scored > conceded else 0.5 if scored == conceded else 0.0
+                margin = abs(scored - conceded)
+                multiplier = 1.0 if margin <= 1 else 1.5 if margin == 2 else (11.0 + margin) / 8.0
+                delta = config.elo_k * multiplier * (result - expectancy)
+                elo[home] += delta
+                elo[away] -= delta
+                home_error = scored - home_rate
+                away_error = conceded - away_rate
+                attack[home] += config.attack_defence_step * home_error
+                defence[away] -= config.attack_defence_step * home_error
+                attack[away] += config.attack_defence_step * away_error
+                defence[home] -= config.attack_defence_step * away_error
+                league = league_state[competition]
+                league[0] += config.league_step * (home_error + away_error)
+                league[1] += config.league_step * home_error
+                for team, goals_for, goals_against in (
+                    (home, scored, conceded),
+                    (away, conceded, scored),
+                ):
+                    points = (
+                        3.0
+                        if goals_for > goals_against
+                        else 1.0
+                        if goals_for == goals_against
+                        else 0.0
+                    )
+                    team_form = form.setdefault(
+                        team, {"goals_for": 0.0, "goals_against": 0.0, "points": 0.0, "weight": 0.0}
+                    )
+                    for name, value in (
+                        ("goals_for", goals_for),
+                        ("goals_against", goals_against),
+                        ("points", points),
+                    ):
+                        team_form[name] = team_form[name] * decay + value
+                    team_form["weight"] = team_form["weight"] * decay + 1.0
+
+        feature_df = pd.DataFrame.from_dict(features, orient="index", columns=RATING_FEATURES)
+        feature_df.index.name = "row_key"
+        return frame.drop(columns=RATING_FEATURES, errors="ignore").merge(
+            feature_df.reset_index(), on="row_key", how="left", validate="one_to_one"
+        )
+
     def build_features(self, df: pd.DataFrame) -> pd.DataFrame:
         """Run the shared pure temporal feature path."""
         featured = self.compute_rolling_stats(df, window=5)
         featured = self.compute_h2h_stats(featured, window=5)
-        return self.compute_elo_ratings(featured, k_factor=20, initial_elo=1500.0)
+        featured = self.compute_elo_ratings(featured, k_factor=20, initial_elo=1500.0)
+        return self.compute_team_ratings(featured)
 
     def build_dataset(self) -> pd.DataFrame:
         """Build the historical modeling frame without non-as-of snapshot features."""

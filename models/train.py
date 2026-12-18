@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import pickle
 import platform
 import re
 import subprocess
@@ -20,13 +21,15 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.compose import ColumnTransformer
 from sklearn.frozen import FrozenEstimator
 from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression, PoissonRegressor
 from sklearn.metrics import accuracy_score, log_loss
 from sklearn.pipeline import Pipeline
-from xgboost import XGBClassifier, XGBRegressor
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
-from features.pipeline import FeaturePipeline
+from features.pipeline import DEFAULT_RATING_CONFIG, RATING_FEATURES, FeaturePipeline
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +37,8 @@ MODELS_DIR = Path(__file__).resolve().parent
 MODEL_BUNDLE_PATH = MODELS_DIR / "model_bundle.joblib"
 MODEL_SCHEMA_VERSION = "3"
 HOLDOUT_CONTRACT_SCHEMA_VERSION = "1"
-MODEL_VERSION = "3.1.0"
+MODEL_VERSION = "4.0.0"
+MODEL_NAME = "temporal-rating-stack"
 RANDOM_SEED = 42
 POISSON_BLEND_WEIGHT = 0.5
 POISSON_MAX_GOALS = 10
@@ -108,7 +112,9 @@ MODEL_FEATURES = [
     "home_elo",
     "away_elo",
     "elo_diff",
+    *RATING_FEATURES,
 ]
+RATING_GOAL_COLUMNS = ["rating_home_goals", "rating_away_goals"]
 GOAL_FEATURES = ["predicted_home_goals", "predicted_away_goals", "predicted_goal_diff"]
 
 
@@ -203,7 +209,10 @@ def chronological_split(
     test = ordered.loc[ordered["utc_date"] >= test_start].reset_index(drop=True)
     if train.empty or calibration.empty or test.empty:
         raise ValueError("chronological split produced an empty window")
-    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+    if not (
+        train["utc_date"].max() < calibration["utc_date"].min()
+        and calibration["utc_date"].max() < test["utc_date"].min()
+    ):
         raise AssertionError("chronological split boundaries overlap")
     return TemporalSplit(train, calibration, test, _row_key_hash(test["row_key"]))
 
@@ -296,7 +305,10 @@ def _split_from_contract(frame: pd.DataFrame, contract: dict[str, Any]) -> Tempo
         raise ValueError(
             "frozen evaluation content changed; rotate the evaluation version explicitly"
         )
-    if not (train["utc_date"].max() < calibration["utc_date"].min() < test["utc_date"].min()):
+    if not (
+        train["utc_date"].max() < calibration["utc_date"].min()
+        and calibration["utc_date"].max() < test["utc_date"].min()
+    ):
         raise ValueError("frozen holdout contract boundaries are no longer chronological")
     return TemporalSplit(train, calibration, test, holdout_hash)
 
@@ -349,21 +361,36 @@ def freeze_chronological_split(
     return split
 
 
+def log_goal_rates(values: Any) -> np.ndarray:
+    """Log-transform rating-implied goal rates, clipped away from zero.
+
+    Module-level (not a lambda) so fitted pipelines remain picklable by reference.
+    """
+    return np.log(np.clip(np.asarray(values, dtype=float), 0.05, 10.0))
+
+
 def _goal_estimator() -> Pipeline:
-    estimator = XGBRegressor(
-        n_estimators=200,
-        max_depth=4,
-        learning_rate=0.03,
-        objective="count:poisson",
-        colsample_bytree=0.7,
-        subsample=0.7,
-        reg_alpha=0.3,
-        reg_lambda=1.0,
-        random_state=RANDOM_SEED,
-        n_jobs=1,
-        verbosity=0,
+    """Poisson GLM anchored on the online ratings' expected goals.
+
+    The ratings already encode team strength; the GLM re-scales their log goal rates to
+    the training window. It replaced an XGBoost count regressor on rolling form, which
+    was noisier and scored worse on every evaluated league.
+    """
+    log_rates = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("log", FunctionTransformer(log_goal_rates, feature_names_out="one-to-one")),
+        ]
     )
-    return Pipeline([("imputer", SimpleImputer(strategy="median")), ("model", estimator)])
+    return Pipeline(
+        [
+            (
+                "rating_rates",
+                ColumnTransformer([("log_rates", log_rates, RATING_GOAL_COLUMNS)]),
+            ),
+            ("model", PoissonRegressor(alpha=1e-4, max_iter=1000)),
+        ]
+    )
 
 
 def generate_goal_oof_predictions(
@@ -688,7 +715,7 @@ def _runtime_provenance() -> dict[str, str]:
         "pandas": version("pandas"),
         "python": platform.python_version(),
         "scikit_learn": version("scikit-learn"),
-        "xgboost": version("xgboost"),
+        "scipy": version("scipy"),
     }
 
 
@@ -808,7 +835,15 @@ def _validate_model_bundle_provenance(bundle: ModelBundle) -> None:
 def load_model_bundle(path: str | Path = MODEL_BUNDLE_PATH) -> ModelBundle:
     artifact = Path(path)
     verify_model_bundle_checksum(artifact)
-    bundle = joblib.load(artifact)
+    try:
+        bundle = joblib.load(artifact)
+    except (AttributeError, ImportError, EOFError, pickle.UnpicklingError) as exc:
+        # Bundles saved by `python -m models.train` before trainer 4.0.0 reference
+        # `__main__.ModelBundle`; artifacts from removed code paths cannot be imported.
+        raise ValueError(
+            "model bundle could not be deserialized by this version of the code; "
+            "retrain it with `python -m models.train`"
+        ) from exc
     if not isinstance(bundle, ModelBundle):
         raise ValueError("artifact is not a compatible ModelBundle")
     if bundle.metadata.get("schema_version") != MODEL_SCHEMA_VERSION:
@@ -890,23 +925,18 @@ def blend_outcome_probabilities(
 
 
 def _classifier() -> Pipeline:
-    estimator = XGBClassifier(
-        n_estimators=250,
-        max_depth=3,
-        min_child_weight=5,
-        learning_rate=0.03,
-        objective="multi:softprob",
-        eval_metric="mlogloss",
-        num_class=3,
-        colsample_bytree=0.8,
-        subsample=0.8,
-        reg_alpha=0.5,
-        reg_lambda=3.0,
-        random_state=RANDOM_SEED,
-        n_jobs=1,
-        verbosity=0,
+    """Strongly regularized multinomial logistic regression over all as-of features.
+
+    On roughly 2,000-4,000 training matches the linear model generalized better than the
+    previous depth-3 XGBoost classifier, which overfit once rating features were added.
+    """
+    return Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("model", LogisticRegression(C=0.05, max_iter=5000)),
+        ]
     )
-    return Pipeline([("imputer", SimpleImputer(strategy="median")), ("model", estimator)])
 
 
 def _source_revision() -> str:
@@ -995,33 +1025,27 @@ def _data_coverage(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def train_outcome_model(
-    *,
-    artifact_path: str | Path = MODEL_BUNDLE_PATH,
-    holdout_contract_path: str | Path | None = None,
-    evaluation_version: str = MODEL_VERSION,
-    allow_new_evaluation: bool = False,
-    pipeline: Any | None = None,
-) -> ModelBundle | None:
-    """Train, calibrate, evaluate, and persist one leakage-free stacked bundle."""
-    frame = (pipeline or FeaturePipeline()).build_dataset()
-    if frame.empty or len(frame) < 80:
-        logger.warning("At least 80 finished matches are required; training skipped.")
-        return None
-    frame = frame.loc[frame["winner"].isin(LABEL_MAP)].copy()
-    artifact = Path(artifact_path)
-    contract_path = (
-        Path(holdout_contract_path)
-        if holdout_contract_path is not None
-        else artifact.with_suffix(".holdout.json")
-    )
-    split = freeze_chronological_split(
-        frame,
-        contract_path=contract_path,
-        evaluation_version=evaluation_version,
-        allow_new_evaluation=allow_new_evaluation,
-    )
-    holdout_contract = json.loads(contract_path.read_text())
+@dataclass
+class FittedSplit:
+    """Fitted components and frozen-holdout metrics for one temporal split."""
+
+    calibrated: Any
+    base_classifier: Any
+    home_goal_model: Any
+    away_goal_model: Any
+    outcome_features: list[str]
+    metrics: dict[str, Any]
+    fold_metadata: list[dict[str, Any]]
+    oof_train_rows: int
+    test_probabilities: np.ndarray
+
+
+def fit_and_evaluate_split(split: TemporalSplit) -> FittedSplit:
+    """Fit goal models, the stacked classifier and its calibration, then score the holdout.
+
+    This is the single training path shared by ``train_outcome_model`` and the
+    reproducible benchmark in ``evaluation.rolling``.
+    """
     y_train = split.train["winner"].map(LABEL_MAP).astype(int)
     y_calibration = split.calibration["winner"].map(LABEL_MAP).astype(int)
     y_test = split.test["winner"].map(LABEL_MAP).astype(int)
@@ -1075,6 +1099,54 @@ def train_outcome_model(
     calibrated, home_goal_model, away_goal_model = _normalize_fitted_components(
         calibrated, home_goal_model, away_goal_model
     )
+    return FittedSplit(
+        calibrated=calibrated,
+        base_classifier=base_classifier,
+        home_goal_model=home_goal_model,
+        away_goal_model=away_goal_model,
+        outcome_features=outcome_features,
+        metrics=metrics,
+        fold_metadata=fold_metadata,
+        oof_train_rows=len(oof_train),
+        test_probabilities=ensemble_probabilities,
+    )
+
+
+def train_outcome_model(
+    *,
+    artifact_path: str | Path = MODEL_BUNDLE_PATH,
+    holdout_contract_path: str | Path | None = None,
+    evaluation_version: str = MODEL_VERSION,
+    allow_new_evaluation: bool = False,
+    pipeline: Any | None = None,
+) -> ModelBundle | None:
+    """Train, calibrate, evaluate, and persist one leakage-free stacked bundle."""
+    frame = (pipeline or FeaturePipeline()).build_dataset()
+    if frame.empty or len(frame) < 80:
+        logger.warning("At least 80 finished matches are required; training skipped.")
+        return None
+    frame = frame.loc[frame["winner"].isin(LABEL_MAP)].copy()
+    artifact = Path(artifact_path)
+    contract_path = (
+        Path(holdout_contract_path)
+        if holdout_contract_path is not None
+        else artifact.with_suffix(".holdout.json")
+    )
+    split = freeze_chronological_split(
+        frame,
+        contract_path=contract_path,
+        evaluation_version=evaluation_version,
+        allow_new_evaluation=allow_new_evaluation,
+    )
+    holdout_contract = json.loads(contract_path.read_text())
+    fitted = fit_and_evaluate_split(split)
+    calibrated = fitted.calibrated
+    base_classifier = fitted.base_classifier
+    home_goal_model = fitted.home_goal_model
+    away_goal_model = fitted.away_goal_model
+    metrics = fitted.metrics
+    fold_metadata = fitted.fold_metadata
+    outcome_features = fitted.outcome_features
 
     code_revision = _source_revision()
     source_tree_hash = _source_tree_hash()
@@ -1111,7 +1183,7 @@ def train_outcome_model(
     )
     build_manifest = {
         "schema_version": MODEL_SCHEMA_VERSION,
-        "model_name": "temporal-stacked-xgboost",
+        "model_name": MODEL_NAME,
         "model_version": evaluation_version,
         "trainer_version": MODEL_VERSION,
         "training_cutoff": training_cutoff,
@@ -1132,7 +1204,7 @@ def train_outcome_model(
     build_id = _provenance_build_id(build_manifest)
     metadata: dict[str, Any] = {
         "schema_version": MODEL_SCHEMA_VERSION,
-        "model_name": "temporal-stacked-xgboost",
+        "model_name": MODEL_NAME,
         "model_version": evaluation_version,
         "trainer_version": MODEL_VERSION,
         "evaluation_version": evaluation_version,
@@ -1156,7 +1228,7 @@ def train_outcome_model(
         },
         "row_counts": {
             "train": len(split.train),
-            "oof_train": len(oof_train),
+            "oof_train": fitted.oof_train_rows,
             "calibration": len(split.calibration),
             "test": len(split.test),
         },
@@ -1174,10 +1246,12 @@ def train_outcome_model(
         "metrics": metrics,
         "calibration_method": "sigmoid with sklearn FrozenEstimator before fixed Poisson blend",
         "runtime": runtime,
+        "feature_parameters": DEFAULT_RATING_CONFIG.as_dict(),
         "limitations": [
             "Retrospective evaluation does not establish betting profitability.",
             "Historical xG, odds, injuries, lineups, and other snapshots are excluded without an as-of contract.",
             "The score-probability component assumes independent Poisson home and away goals.",
+            "Team ratings assume domestic-league data; teams changing competition across a season break are treated as promoted.",
         ],
     }
     bundle = ModelBundle(
@@ -1206,4 +1280,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    raise SystemExit(main())
+    # `python -m models.train` executes this file as `__main__`. Pickling a bundle from
+    # here would record `__main__.ModelBundle`, which no other process can import, so
+    # every later load failed. Delegate to the importable module so artifacts reference
+    # `models.train` instead.
+    from models.train import main as importable_main
+
+    raise SystemExit(importable_main())

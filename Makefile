@@ -1,10 +1,12 @@
-.PHONY: install lock lock-check init-db demo-data lint format format-check type test coverage pip-check bandit security check run-api run-dashboard clean
+.PHONY: install lock lock-check init-db demo-data benchmark lint format format-check type test coverage pip-check bandit security check run-api run-dashboard clean
 
 UV ?= uv
 UV_RUN = $(UV) run --locked --extra dev
 PYTHON = .venv/bin/python
 TRACKED_PYTHON = $(shell git ls-files '*.py')
-BANDIT_TARGETS = api config dashboard db features migrations models scrapers scheduler.py backfill.py seed_accuracy.py
+# Generated evaluation reports and pinned source hashes contain SHA-256 digests, not secrets.
+SECRET_SCAN_EXCLUDE = ^(docs/evaluation/.*\.json|evaluation/pinned_sources\.json)$$
+BANDIT_TARGETS = api config dashboard db evaluation features migrations models scrapers scheduler.py backfill.py seed_accuracy.py
 
 install:
 	$(UV) sync --locked --extra dev
@@ -20,6 +22,10 @@ init-db:
 
 demo-data:
 	$(UV_RUN) python -m db.demo_data
+
+LEAGUE ?= E0
+benchmark:
+	$(UV_RUN) python -m evaluation.rolling --league $(LEAGUE) --output-dir docs/evaluation
 
 lint:
 	$(UV_RUN) ruff check $(TRACKED_PYTHON)
@@ -37,7 +43,7 @@ test:
 	$(UV_RUN) pytest -q
 
 coverage:
-	$(UV_RUN) pytest --cov=config --cov=db --cov=features --cov=models --cov=scrapers --cov=api --cov=dashboard --cov=scheduler --cov=migrations --cov-report=term-missing --cov-fail-under=69
+	$(UV_RUN) pytest --cov=config --cov=db --cov=evaluation --cov=features --cov=models --cov=scrapers --cov=api --cov=dashboard --cov=scheduler --cov=migrations --cov-report=term-missing --cov-fail-under=69
 
 pip-check:
 	$(UV) pip check --python $(PYTHON)
@@ -47,7 +53,7 @@ bandit:
 
 security: pip-check bandit
 	$(UV_RUN) pip-audit
-	$(UV_RUN) detect-secrets scan $$(git ls-files -co --exclude-standard) | $(PYTHON) -c 'import json, sys; results = json.load(sys.stdin)["results"]; [print(path) for path in results]; raise SystemExit(bool(results))'
+	$(UV_RUN) detect-secrets scan --exclude-files '$(SECRET_SCAN_EXCLUDE)' $$(git ls-files -co --exclude-standard) | $(PYTHON) -c 'import json, sys; results = json.load(sys.stdin)["results"]; [print(path) for path in results]; raise SystemExit(bool(results))'
 
 check: lock-check lint format-check type coverage security
 

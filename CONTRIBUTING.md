@@ -23,8 +23,16 @@ This section guides you through submitting an enhancement suggestion, including 
 ### Pull Requests
 * Fill in the pull request template (if available).
 * Ensure the PR includes a clear description of the changes.
-* Ensure all tests pass by running `make test`.
-* Ensure the code follows the style guidelines by running `make lint`.
+* Ensure the full quality gate passes by running `make check` (lockfile, lint, formatting, type checks, tests with coverage and security scans). `make test` and `make lint` run the faster subsets.
+* If the change affects features or models, include benchmark evidence (see below).
+
+### Changing features or models
+Model changes need measured evidence, not just passing tests:
+
+* Run `make benchmark` (and `make benchmark LEAGUE=SP1` and so on for other leagues) before and after the change, and report accuracy, log loss and Brier score beside the bookmaker benchmark.
+* Treat log loss and Brier score as the primary measures. Accuracy differences under about 2.5 points on a single 380-match season are noise.
+* Choose settings on development seasons only. Keep at least one later season untouched until the design is frozen, score it once, and report that result even when it is worse.
+* Keep training and live features identical: do not train on data the live provider cannot supply before kickoff.
 
 ## Styleguides
 

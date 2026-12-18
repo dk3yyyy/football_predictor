@@ -15,6 +15,10 @@ from db.migrations import migrate_database
 from models.predict import get_predictions
 from models.train import blend_outcome_probabilities, poisson_outcome_probabilities
 
+# Live rows require created_at (wall clock) strictly before kickoff, so fixture kickoffs are
+# anchored to today instead of a calendar date that eventually slips into the past.
+FUTURE_KICKOFF = pd.Timestamp.now(tz="UTC").floor("D") + pd.Timedelta(days=60, hours=15)
+
 
 class GoalModel:
     def __init__(self, value: float):
@@ -75,7 +79,7 @@ class Pipeline:
                     "source": "fixture",
                     "home_team_name": "Home",
                     "away_team_name": "Away",
-                    "utc_date": pd.Timestamp("2026-09-01T15:00:00Z"),
+                    "utc_date": FUTURE_KICKOFF,
                     "feature_data_cutoff": pd.Timestamp("2026-07-01T15:00:00Z"),
                     "league_key": "premier_league",
                     "rating": 1.0,
