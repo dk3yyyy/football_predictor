@@ -91,9 +91,8 @@ def evaluate_league(league: str, cache_dir: Path) -> list[dict[str, Any]]:
     seasons = list(range(HISTORY_START, max(POST_SELECTION_SEASONS) + 1))
     matches, _ = load_seasons(league, seasons, cache_dir=cache_dir)
     features = add_market_features(build_feature_frame(matches))
-    priced = features[MARKET_COLUMNS].notna().all(axis=1) & features[BOOKMAKER_COLUMNS].notna().all(
-        axis=1
-    )
+    priced = features[MARKET_COLUMNS].notna().all(axis=1)
+    closing_priced = features[BOOKMAKER_COLUMNS].notna().all(axis=1)
     records: list[dict[str, Any]] = []
     season = features["season"].astype(int)
     for test_season in (*DEVELOPMENT_SEASONS, *POST_SELECTION_SEASONS):
@@ -107,6 +106,7 @@ def evaluate_league(league: str, cache_dir: Path) -> list[dict[str, Any]]:
         history = features.loc[(season <= test_season - 1) & priced]
         stack = market_stack().fit(history[STACK_FEATURES], _labels(history))
         test_priced = priced.loc[season == test_season].to_numpy()
+        test_closing = closing_priced.loc[season == test_season].to_numpy()
         c2 = np.full((len(test), 3), np.nan)
         c2[test_priced] = stack.predict_proba(test.loc[test_priced, STACK_FEATURES])
 
@@ -125,7 +125,9 @@ def evaluate_league(league: str, cache_dir: Path) -> list[dict[str, Any]]:
                     "C1": test.loc[index, MARKET_COLUMNS].to_numpy(dtype=float).tolist(),
                     "C2": c2[index].tolist(),
                     "C3": c3[index].tolist(),
-                    "closing": test.loc[index, BOOKMAKER_COLUMNS].to_numpy(dtype=float).tolist(),
+                    "closing": test.loc[index, BOOKMAKER_COLUMNS].to_numpy(dtype=float).tolist()
+                    if test_closing[index]
+                    else None,
                 }
             )
         unpriced = int((~test_priced).sum())
@@ -161,20 +163,31 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
     for split in ("development", "post-selection"):
         rows = [row for row in scored if row["split"] == split]
+        closing_rows = [row for row in rows if row.get("closing") is not None]
         summary[split] = {
             "matches": len(rows),
-            "scores": {name: _scores(rows, name) for name in (*CANDIDATES, "closing")},
+            "scores": {
+                **{name: _scores(rows, name) for name in CANDIDATES},
+                "closing": _scores(closing_rows, "closing"),
+            },
             "versus_market_C1": {
                 name: _difference(rows, name, "C1") for name in ("C0", "C2", "C3")
             },
             "versus_model_C0": {name: _difference(rows, name, "C0") for name in ("C2", "C3")},
-            "versus_closing": {name: _difference(rows, name, "closing") for name in CANDIDATES},
+            "versus_closing": {
+                name: _difference(closing_rows, name, "closing") for name in CANDIDATES
+            },
             "by_league_log_loss": {
                 league: {
-                    name: _scores([row for row in rows if row["league"] == league], name)[
-                        "log_loss"
-                    ]
-                    for name in (*CANDIDATES, "closing")
+                    **{
+                        name: _scores([row for row in rows if row["league"] == league], name)[
+                            "log_loss"
+                        ]
+                        for name in CANDIDATES
+                    },
+                    "closing": _scores(
+                        [row for row in closing_rows if row["league"] == league], "closing"
+                    )["log_loss"],
                 }
                 for league in LEAGUES
                 if any(row["league"] == league for row in rows)
